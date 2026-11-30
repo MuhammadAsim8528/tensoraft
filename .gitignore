@@ -1,0 +1,7 @@
+local-data/
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+bootstrap_local.py
+repair_local.py

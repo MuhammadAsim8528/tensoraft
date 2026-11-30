@@ -1,0 +1,93 @@
+{
+  "fixture": "Synthetic classification smoke test; not real-world quality",
+  "initialization": "random",
+  "parameters": 10500,
+  "initial_hash": "4cadf688183ef35c2608dbf6e8fbd0337828f9e93eb378eba3c8fa2d789dab0f",
+  "trained_hash": "1e7b9bb9a410bf86c2950eed7718fc2d81c8644ebac6b477dbddb7d4bef66e8e",
+  "baseline": {
+    "accuracy": 0.25,
+    "macro_f1": 0.11467889908256881,
+    "count": 100
+  },
+  "test": {
+    "accuracy": 0.949999988079071,
+    "macro_f1": 0.9494949494949495,
+    "count": 100
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "loss": 1.2011809532458966,
+      "validation": {
+        "accuracy": 0.47999998927116394,
+        "macro_f1": 0.38917385057471265,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 2,
+      "loss": 0.5409425680453961,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 3,
+      "loss": 0.08832790100803742,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 4,
+      "loss": 0.014523600013210224,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 5,
+      "loss": 0.0068126380300292605,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 6,
+      "loss": 0.004785220174548717,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 7,
+      "loss": 0.003812938606223235,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 8,
+      "loss": 0.003252989863260434,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    }
+  ],
+  "seconds": 12.326,
+  "device": "cpu"
+}

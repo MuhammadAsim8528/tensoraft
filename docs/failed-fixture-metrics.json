@@ -1,0 +1,93 @@
+{
+  "fixture": "Synthetic classification smoke test; not real-world quality",
+  "initialization": "random",
+  "parameters": 10180,
+  "initial_hash": "8d22e7f3f02faf6fe36005527e93478adf7327b279bda0a3a7e3eb3671a1cb11",
+  "trained_hash": "6d72486170e859694535e5a518cab7b6df25d8766baa0a892f6cfa857ccfaf8f",
+  "baseline": {
+    "accuracy": 0.25,
+    "macro_f1": 0.1,
+    "count": 100
+  },
+  "test": {
+    "accuracy": 0.25,
+    "macro_f1": 0.1,
+    "count": 100
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "loss": 1.2293736522014325,
+      "validation": {
+        "accuracy": 0.5,
+        "macro_f1": 0.3888888888888889,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 2,
+      "loss": 0.5815481910338769,
+      "validation": {
+        "accuracy": 0.8999999761581421,
+        "macro_f1": 0.8993136493136493,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 3,
+      "loss": 0.14106008525078112,
+      "validation": {
+        "accuracy": 0.949999988079071,
+        "macro_f1": 0.9497836959843039,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 4,
+      "loss": 0.028494606510950968,
+      "validation": {
+        "accuracy": 0.9800000190734863,
+        "macro_f1": 0.9799679487179487,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 5,
+      "loss": 0.010756965654973801,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 6,
+      "loss": 0.006510682905522676,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 7,
+      "loss": 0.004880177609335918,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    },
+    {
+      "epoch": 8,
+      "loss": 0.003927797777578235,
+      "validation": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0,
+        "count": 100
+      }
+    }
+  ],
+  "seconds": 13.923,
+  "device": "cpu"
+}
