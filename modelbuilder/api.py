@@ -6,6 +6,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from .engine import train, predict, validate
+from .datasets import prepare
+import csv, hashlib
 ROOT=Path(__file__).resolve().parent.parent
 DATA=ROOT/"local-data"; DATA.mkdir(exist_ok=True)
 DB=DATA/"state.db"
@@ -19,6 +21,7 @@ def db():
 def init():
     with db() as c:
         c.executescript("""CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,title TEXT NOT NULL,objective TEXT NOT NULL,rev INTEGER NOT NULL,config TEXT NOT NULL); CREATE TABLE IF NOT EXISTS revisions(project_id TEXT NOT NULL,rev INTEGER NOT NULL,config TEXT NOT NULL,PRIMARY KEY(project_id,rev)); CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,rev INTEGER NOT NULL,state TEXT NOT NULL,config TEXT NOT NULL,progress TEXT,metrics TEXT,error TEXT,request_key TEXT UNIQUE);""")
+        c.execute("CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, digest TEXT NOT NULL, metadata TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, entity TEXT NOT NULL, detail TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
         c.execute("UPDATE runs SET state='interrupted' WHERE state IN ('running','queued','cancel_requested')")
 @asynccontextmanager
@@ -31,6 +34,9 @@ async def local_only(request:Request,call_next):
     origin=request.headers.get("origin")
     if host not in ("127.0.0.1:8765","localhost:8765","testserver") or (origin and origin not in ("http://127.0.0.1:8765","http://localhost:8765")):
         return JSONResponse({"detail":"Local origin only"},status_code=403)
+    try:
+        if int(request.headers.get("content-length","0"))>2_200_000: return JSONResponse({"detail":"Request too large"},status_code=413)
+    except ValueError: return JSONResponse({"detail":"Invalid content length"},status_code=400)
     return await call_next(request)
 class Create(BaseModel):
     title:str=Field(min_length=1,max_length=100)
@@ -46,6 +52,9 @@ class Input(BaseModel):
     text:str=Field(min_length=1,max_length=2000)
 def audit(c,kind,entity,detail):
     c.execute("INSERT INTO audit(kind,entity,detail) VALUES(?,?,?)",(kind,entity,json.dumps(detail)))
+class DatasetUpload(BaseModel):
+    expected_revision:int=Field(ge=1)
+    csv_text:str=Field(min_length=1,max_length=1_000_000)
 class Restore(BaseModel):
     expected_revision:int=Field(ge=1)
     source_revision:int=Field(ge=1)
@@ -90,6 +99,11 @@ def patch(pid:str,p:Patch):
     try: validate(cfg)
     except ValueError as e: raise HTTPException(422,str(e))
     with db() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row=c.execute("SELECT config FROM projects WHERE id=? AND rev=?",(pid,p.expected_revision)).fetchone()
+        if not row: raise HTTPException(409,"Revision conflict; reload")
+        prev=json.loads(row[0])
+        if "dataset_id" in prev: cfg["dataset_id"]=prev["dataset_id"]
         cur=c.execute("UPDATE projects SET config=?,rev=rev+1 WHERE id=? AND rev=?",(json.dumps(cfg),pid,p.expected_revision))
         if cur.rowcount!=1: raise HTTPException(409,"Revision conflict; reload")
         c.execute("INSERT INTO revisions VALUES(?,?,?)",(pid,p.expected_revision+1,json.dumps(cfg)))
@@ -110,6 +124,36 @@ def restore(pid:str,p:Restore):
         c.execute("INSERT INTO revisions VALUES(?,?,?)",(pid,p.expected_revision+1,row[0]))
         audit(c,"spec.restored",pid,{"source":p.source_revision,"revision":p.expected_revision+1})
     return project(pid)
+def get_dataset(pid,did):
+    with db() as c: row=c.execute("SELECT digest,metadata FROM datasets WHERE id=? AND project_id=?",(did,pid)).fetchone()
+    if not row: raise HTTPException(404,"Dataset not found")
+    return {"id":did,"digest":row["digest"],**json.loads(row["metadata"])}
+@app.get("/api/projects/{pid}/dataset")
+def dataset_info(pid:str):
+    p=project(pid); did=p["config"].get("dataset_id")
+    return get_dataset(pid,did) if did else {"mode":"synthetic","labels":["billing","shipping","account","technical"],"counts":[400,100,100]}
+@app.post("/api/projects/{pid}/dataset",status_code=201)
+def upload_dataset(pid:str,p:DatasetUpload):
+    try: data,raw,digest=prepare(p.csv_text)
+    except (ValueError,csv.Error) as e: raise HTTPException(422,str(e))
+    did=str(uuid.uuid4()); folder=DATA/"datasets"; folder.mkdir(exist_ok=True)
+    target=folder/(did+".json")
+    try:
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT config FROM projects WHERE id=? AND rev=?",(pid,p.expected_revision)).fetchone()
+            if not row: raise HTTPException(409,"Revision conflict; reload")
+            if c.execute("SELECT COUNT(*) FROM datasets").fetchone()[0]>=30: raise HTTPException(429,"Local dataset version limit reached")
+            target.write_bytes(raw)
+            meta={"mode":"uploaded","labels":data["labels"],"counts":data["counts"],"duplicates_removed":data["duplicates_removed"]}
+            c.execute("INSERT INTO datasets VALUES(?,?,?,?)",(did,pid,digest,json.dumps(meta)))
+            cfg=json.loads(row[0]); cfg["dataset_id"]=did
+            c.execute("UPDATE projects SET config=?,rev=rev+1 WHERE id=? AND rev=?",(json.dumps(cfg),pid,p.expected_revision))
+            c.execute("INSERT INTO revisions VALUES(?,?,?)",(pid,p.expected_revision+1,json.dumps(cfg)))
+            audit(c,"dataset.imported",did,{"revision":p.expected_revision+1,"digest":digest})
+    except Exception:
+        target.unlink(missing_ok=True); raise
+    return {"project":project(pid),"dataset":get_dataset(pid,did)}
 @app.get("/api/projects/{pid}/runs")
 def runs(pid:str):
     project(pid)
@@ -118,7 +162,13 @@ def runs(pid:str):
 def worker(rid,cfg):
     try:
         update(rid,state="running")
-        m=train(DATA/rid,cfg,lambda item:update(rid,progress=json.dumps(item)),STOP.is_set)
+        dataset=None
+        if cfg.get("dataset_id"):
+            info=get_dataset(run(rid)["project_id"],cfg["dataset_id"])
+            raw=(DATA/"datasets"/(info["id"]+".json")).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=info["digest"]: raise ValueError("Dataset integrity mismatch")
+            dataset=json.loads(raw)
+        m=train(DATA/rid,cfg,lambda item:update(rid,progress=json.dumps(item)),STOP.is_set,dataset)
         predict(DATA/rid,"invoice refund") # independently reload before success
         update(rid,state="succeeded",metrics=json.dumps(m))
     except InterruptedError: update(rid,state="cancelled")
@@ -165,6 +215,6 @@ def export(rid:str):
             with zipfile.ZipFile(temp,"w",zipfile.ZIP_DEFLATED) as z:
                 for f in ("config.json","vocab.json","labels.json","metrics.json","manifest.json","model.safetensors"): z.write(out/f,f)
                 z.write(ROOT/"modelbuilder"/"engine.py","engine.py")
-                z.writestr("README.txt","Install torch and safetensors. Import engine.predict; call predict('.', 'invoice refund'). Synthetic smoke model only.")
+                z.writestr("README.txt","Install torch and safetensors. Import engine.predict; call predict('.', 'invoice refund'). Review the metrics and data provenance. No production-quality guarantee.")
             temp.replace(dest)
     return FileResponse(dest,filename="model-"+rid[:8]+".zip")

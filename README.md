@@ -2,6 +2,9 @@
 Independent project, provisional name. Run from this directory:
 ```
 python -m pytest -q
-python -m uvicorn modelbuilder.api:app --host 127.0.0.1 --port 8765
+start-local.cmd
 ```
-Open http://127.0.0.1:8765. No paid compute. Existing PyTorch, SafeTensors, FastAPI, Uvicorn and pytest dependencies are reused. Local SQLite is a temporary development adapter, not the planned PostgreSQL production database. The local-only server is not authenticated and must not be exposed publicly. One CPU job at a time; 100 run cap; built-in synthetic classification only. The architecture editor updates supported config parameters; no LLM, external compute, arbitrary architecture, user uploads, durable scheduler, production auth or public hosting. The earlier G1 source/history remains in the separate downloadable Git bundle; this working tree adapts the tested approach rather than pretending to preserve that history.
+Open http://127.0.0.1:8765. Existing Python/PyTorch dependencies are reused; no paid compute.
+The Data tab accepts UTF-8 CSV with exact header text,label, up to 1 MB/2,000 rows, 2–8 labels, at least ten distinct examples per class. Imported datasets are immutable and pinned in project revisions. Equivalent texts are deduplicated before stratified splitting. Scores are dataset-specific, not proof of real-world quality. Export does not include raw training rows by default.
+Local SQLite is a temporary development adapter, not the production database. This unauthenticated service is for loopback use only. Do not expose publicly or use sensitive datasets until production security is verified. One CPU job at a time, 100 run cap, 30 dataset versions. Model rollback creates a new revision. Actual health and lifecycle events are available.
+Pending: prompt-driven agent, pretrained adaptation, arbitrary layer editing, PostgreSQL, real authorization, durable queues, external compute and production UI. CI workflow is configured but not yet run on GitHub. See docs/production-gates.md.
