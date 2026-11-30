@@ -1,0 +1,8 @@
+export function el(tag,text,cls){const x=document.createElement(tag);if(text!==null&&text!==undefined)x.textContent=String(text);if(cls)x.className=cls;return x}
+export function btn(text,fn,cls){let b=el("button",text,cls);b.type="button";b.addEventListener("click",fn);return b}
+export async function api(path,method="GET",body){const r=await fetch("/api"+path,{method,headers:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body),cache:"no-store"});let d=await r.json();if(!r.ok)throw Error(typeof d.detail==="string"?d.detail:JSON.stringify(d.detail));return d}
+export function field(parent,label,type,value,options){let wrap=el("label",null,"field"),input=el(type);wrap.append(el("span",label));if(options)for(const [v,t] of options){let o=el("option",t);o.value=v;input.append(o)}input.value=value;wrap.append(input);parent.append(wrap);return input}
+export function props(rows){let d=el("div");for(let [k,v] of rows){let row=el("div",null,"prop");row.append(el("span",k,"muted"),el("span",v));d.append(row)}return d}
+export function block(parent,title){let x=el("section",null,"block");if(title)x.append(el("h2",title));parent.append(x);return x}
+export function note(text){return el("p",text,"notice")}
+export function table(headers,rows){let w=el("div",null,"table-wrap"),t=el("table"),head=el("thead"),tr=el("tr"),body=el("tbody");for(let h of headers)tr.append(el("th",h));head.append(tr);for(let row of rows){let r=el("tr");for(let item of row){let c=el("td");if(item instanceof Node)c.append(item);else c.textContent=String(item);r.append(c)}body.append(r)}t.append(head,body);w.append(t);return w}

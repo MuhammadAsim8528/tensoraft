@@ -1,0 +1,72 @@
+{
+  "metrics": {
+    "initialization": "pretrained",
+    "base_model": "google/bert_uncased_L-2_H-128_A-2",
+    "base_revision": "12e6feda7b005864b03bd5f7f5b6a7d00f24c82e",
+    "base_weight_sha256": "7fb69ad9f6866d8983183c930e33828f326470bf6ad8bbb2ad4ed957a92e9414",
+    "license": "Apache-2.0",
+    "method": "partial_fine_tune_last_encoder_block_and_head",
+    "parameters": 4386178,
+    "trainable_parameters": 215042,
+    "initial_hash": "faea2f8ccf98b3935fc7d07ecc67badc988a0422c7e8d45afcf02de645078693",
+    "trained_hash": "4a76156e3a2e42fa3abd51e87afe26bbe42609f20890bfedeb5aacbdb0b8bedc",
+    "baseline_validation": {
+      "accuracy": 0.75,
+      "macro_f1": 0.7333333333333334,
+      "count": 4
+    },
+    "test": {
+      "accuracy": 0.75,
+      "macro_f1": 0.7333333333333334,
+      "count": 4
+    },
+    "history": [
+      {
+        "epoch": 1,
+        "loss": 0.6908177733421326,
+        "validation": {
+          "accuracy": 0.75,
+          "macro_f1": 0.7333333333333334,
+          "count": 4
+        }
+      },
+      {
+        "epoch": 2,
+        "loss": 0.6549502015113831,
+        "validation": {
+          "accuracy": 0.75,
+          "macro_f1": 0.7333333333333334,
+          "count": 4
+        }
+      },
+      {
+        "epoch": 3,
+        "loss": 0.6596730947494507,
+        "validation": {
+          "accuracy": 1.0,
+          "macro_f1": 1.0,
+          "count": 4
+        }
+      },
+      {
+        "epoch": 4,
+        "loss": 0.6373305022716522,
+        "validation": {
+          "accuracy": 1.0,
+          "macro_f1": 1.0,
+          "count": 4
+        }
+      }
+    ],
+    "seconds": 0.738,
+    "device": "cpu",
+    "fixture": "User dataset; held-out score does not prove real-world quality"
+  },
+  "prediction": {
+    "label": "billing",
+    "scores": {
+      "billing": 0.5799793601036072,
+      "shipping": 0.4200206398963928
+    }
+  }
+}

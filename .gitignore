@@ -6,3 +6,12 @@ __pycache__/
 bootstrap_local.py
 repair_local.py
 dataset_upgrade.py
+
+pretrained_upgrade.py
+ui_upgrade.py
+
+product_upgrade.py
+
+settings_upgrade.py
+
+audit_repair.py

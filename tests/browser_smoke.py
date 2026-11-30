@@ -1,0 +1,69 @@
+"""Read-only live UI smoke check using isolated Chrome profile and CDP."""
+import json, os, pathlib, subprocess, tempfile, time, urllib.request
+import websocket
+
+chrome = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe"
+if not chrome.exists():
+    chrome = pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe"
+assert chrome.exists(), "No supported browser found"
+with tempfile.TemporaryDirectory(prefix="tensoraft-browser-") as temp:
+    process = subprocess.Popen([str(chrome), "--headless=new", "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run", "--disable-extensions", "--disable-background-networking", f"--user-data-dir={temp}", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ws = None
+    try:
+        port_file = pathlib.Path(temp) / "DevToolsActivePort"
+        deadline = time.monotonic()+15
+        while not port_file.exists() and time.monotonic()<deadline: time.sleep(.15)
+        port=port_file.read_text().splitlines()[0]
+        tabs=json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5))
+        ws=websocket.create_connection(next(t["webSocketDebuggerUrl"] for t in tabs if t["type"]=="page"), timeout=8)
+        seq=0
+        errors=[]
+        def call(method,params=None):
+            global seq
+            seq+=1; i=seq
+            ws.send(json.dumps({"id":i,"method":method,"params":params or {}}))
+            while True:
+                event=json.loads(ws.recv())
+                if event.get("method")=="Runtime.exceptionThrown":
+                    errors.append(event["params"]["exceptionDetails"].get("text","exception"))
+                if event.get("id")==i:
+                    if "error" in event: raise RuntimeError(event["error"])
+                    return event.get("result",{})
+        def eval_js(expr):
+            r=call("Runtime.evaluate",{"expression":expr,"returnByValue":True})
+            if "exceptionDetails" in r: raise RuntimeError(r["exceptionDetails"])
+            return r["result"].get("value")
+        def wait(expr,seconds=8):
+            until=time.monotonic()+seconds
+            while time.monotonic()<until:
+                if eval_js(expr): return
+                time.sleep(.15)
+            raise AssertionError("Timed out: "+expr)
+        def click(text):
+            ok=eval_js("(function(){const x=[...document.querySelectorAll('button,a')].find(e=>e.textContent.trim()==="+json.dumps(text)+");if(!x)return false;x.click();return true;})()")
+            assert ok,"Missing button: "+text
+        call("Runtime.enable")
+        call("Page.enable")
+        call("Page.navigate",{"url":"http://127.0.0.1:8765/"})
+        wait("document.title.includes('Tensoraft') && document.body.innerText.includes('Manage active, archived and trashed projects')")
+        wait("Array.from(document.querySelectorAll('button')).some(e=>e.textContent.trim()==='Open')")
+        click("Open")
+        wait("document.body.innerText.includes('Project settings')")
+        click("Project settings")
+        wait("document.body.innerText.includes('Move to Trash') && document.body.innerText.includes('Save changes')")
+        click("Move to Trash")
+        wait("document.querySelector('dialog[open]') !== null")
+        click("Cancel")
+        wait("document.querySelector('dialog[open]') === null")
+        click("07  Compute")
+        wait("document.body.innerText.includes('External compute') && document.body.innerText.includes('Google Colab')")
+        click("Settings")
+        wait("document.body.innerText.includes('Privacy and data') && document.body.innerText.includes('Appearance')")
+        assert not errors, errors
+        print("PASS: live browser project library, project settings, trash confirmation cancel, compute page, workspace settings; no captured uncaught JS errors.")
+    finally:
+        if ws: ws.close()
+        process.terminate()
+        try: process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill(); process.wait(timeout=5)

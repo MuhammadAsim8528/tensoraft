@@ -49,13 +49,15 @@ def weights_hash(m):
     for name,t in sorted(m.state_dict().items()):
         h.update(name.encode()); h.update(t.detach().cpu().contiguous().numpy().tobytes())
     return h.hexdigest()
-def train(out,c,progress=lambda _:None,cancel=lambda:False,dataset=None):
-    validate(c); out=Path(out); out.mkdir(parents=True,exist_ok=False)
+def train(out,c,progress=lambda _:None,cancel=lambda:False,dataset=None,device="cpu"):
+    validate(c)
+    if device not in ("cpu","cuda") or (device=="cuda" and not torch.cuda.is_available()): raise ValueError("Requested device unavailable")
+    out=Path(out); out.mkdir(parents=True,exist_ok=False)
     torch.set_num_threads(1); torch.manual_seed(42)
     labels=dataset["labels"] if dataset else LABELS
     a,b,d=dataset["splits"] if dataset else fixture(); vocab={"[PAD]":0,"[UNK]":1,**{w:i+2 for i,w in enumerate(sorted({w for t,_ in a for w in tokens(t)}))}}
-    model=Encoder(len(vocab),c,len(labels)); init=weights_hash(model)
-    def tensors(rows): return encode([t for t,_ in rows],vocab),torch.tensor([y for _,y in rows])
+    model=Encoder(len(vocab),c,len(labels)).to(device); init=weights_hash(model)
+    def tensors(rows): return encode([t for t,_ in rows],vocab).to(device),torch.tensor([y for _,y in rows],device=device)
     x,y=tensors(a); vx,vy=tensors(b); tx,ty=tensors(d)
     def score(x,y):
         model.eval()
@@ -67,7 +69,7 @@ def train(out,c,progress=lambda _:None,cancel=lambda:False,dataset=None):
     baseline=score(tx,ty); best=-1; state=None; hist=[]; start=time.monotonic(); opt=torch.optim.AdamW(model.parameters(),lr=.003)
     for epoch in range(c["epochs"]):
         model.train(); losses=[]
-        for idx in torch.randperm(len(y)).split(32):
+        for idx in torch.randperm(len(y),device=device).split(32):
             if cancel(): raise InterruptedError("Cancelled by user")
             opt.zero_grad(); loss=nn.functional.cross_entropy(model(x[idx]),y[idx])
             if not torch.isfinite(loss): raise RuntimeError("Non-finite loss")
@@ -75,10 +77,10 @@ def train(out,c,progress=lambda _:None,cancel=lambda:False,dataset=None):
         val=score(vx,vy); item={"epoch":epoch+1,"loss":sum(losses)/len(losses),"validation":val}; hist.append(item); progress(item)
         if val["macro_f1"]>best: best=val["macro_f1"]; state={k:v.detach().clone() for k,v in model.state_dict().items()}
     model.load_state_dict(state)
-    metrics={"fixture":"User-provided dataset; split score is not proof of real-world quality" if dataset else "Synthetic classification smoke test; not real-world quality","initialization":"random","parameters":sum(p.numel() for p in model.parameters()),"initial_hash":init,"trained_hash":weights_hash(model),"baseline":baseline,"test":score(tx,ty),"history":hist,"seconds":round(time.monotonic()-start,3),"device":"cpu"}
+    metrics={"fixture":"User-provided dataset; split score is not proof of real-world quality" if dataset else "Synthetic classification smoke test; not real-world quality","initialization":"random","parameters":sum(p.numel() for p in model.parameters()),"initial_hash":init,"trained_hash":weights_hash(model),"baseline":baseline,"test":score(tx,ty),"history":hist,"seconds":round(time.monotonic()-start,3),"device":device}
     for n,obj in (("config.json",c),("vocab.json",vocab),("labels.json",labels),("metrics.json",metrics)):
         (out/n).write_text(json.dumps(obj,indent=2),encoding="utf-8")
-    save_file({k:v.contiguous() for k,v in model.state_dict().items()},str(out/"model.safetensors"))
+    save_file({k:v.detach().cpu().contiguous() for k,v in model.state_dict().items()},str(out/"model.safetensors"))
     (out/"manifest.json").write_text(json.dumps({"schema_version":1,"sha256":{n:sha(out/n) for n in FILES}},indent=2),encoding="utf-8")
     return metrics
 def predict(out,text):
