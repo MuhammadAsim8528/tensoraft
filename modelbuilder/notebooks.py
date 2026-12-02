@@ -6,6 +6,7 @@ def build_notebook(config,revision,digest,source_dir):
     if config.get("method","scratch")!="scratch":
         raise ValueError("Notebook export currently supports the scratch encoder")
     cfg={k:config[k] for k in ("width","heads","layers","epochs")}
+    if "encoder" in config: cfg["encoder"]=config["encoder"]
     cells=[]
     def markdown(text): cells.append({"cell_type":"markdown","metadata":{},"source":text.splitlines(True)})
     def code(text): cells.append({"cell_type":"code","metadata":{},"execution_count":None,"outputs":[],"source":text.splitlines(True)})

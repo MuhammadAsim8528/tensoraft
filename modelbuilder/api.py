@@ -11,7 +11,7 @@ from .local_queue import LocalQueue,OwnerLock,QUEUE_LIMIT,PENDING,PENDING_MARKS
 from pydantic import BaseModel, Field
 from typing import Literal
 from .engine import train, predict
-from .families import Method,DecoderOptions,family,catalog,canonical_config,preview
+from .families import Method,DecoderOptions,family,catalog,canonical_config,preserve_options,preview
 from .corpus import prepare_corpus
 from .datasets import prepare
 import csv, hashlib
@@ -63,6 +63,8 @@ class Config(BaseModel):
     width:int=32; heads:int=4; layers:int=1; epochs:int=8
     method:Method="scratch"
     decoder:DecoderOptions|None=None
+    encoder:dict|None=None
+    bert:dict|None=None
 class Create(BaseModel):
     title:str=Field(min_length=1,max_length=100)
     objective:str=Field(default="",max_length=2000)
@@ -139,16 +141,15 @@ def create(p:Create):
     return project(pid)
 @app.put("/api/projects/{pid}/spec")
 def patch(pid:str,p:Patch):
-    cfg=p.model_dump(exclude={"expected_revision","detach_dataset"},exclude_none=True)
-    try:
-        cfg=canonical_config(cfg)
-    except ValueError as e: raise HTTPException(422,str(e))
+    raw=p.model_dump(exclude={"expected_revision","detach_dataset"},exclude_none=True)
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         require_active(c,pid)
         row=c.execute("SELECT config FROM projects WHERE id=? AND rev=?",(pid,p.expected_revision)).fetchone()
         if not row: raise HTTPException(409,"Revision conflict; reload")
         prev=json.loads(row[0])
+        try: cfg=preserve_options(raw,prev)
+        except ValueError as e: raise HTTPException(422,str(e))
         if "dataset_id" in prev and not p.detach_dataset:
             if family(prev)["dataset_format"]!=family(cfg)["dataset_format"]:
                 raise HTTPException(409,"Switching task requires detaching the incompatible dataset; its historical version is preserved")
@@ -335,7 +336,7 @@ def export(rid:str):
                     predict_pretrained(out,"test input")
                     manifest=json.loads((out/"manifest.json").read_text(encoding="utf-8"))
                     for f in (*manifest["sha256"],"manifest.json"): z.write(out/f,f)
-                    z.writestr("README.txt","Tensoraft BERT-Tiny partial fine-tune. See LICENSE.txt and provenance.json. Install torch and transformers. Load this directory using AutoModelForSequenceClassification and AutoTokenizer with local_files_only=True, trust_remote_code=False, use_safetensors=True for the model. Labels in labels.json. No training dataset included.")
+                    z.writestr("README.txt","Tensoraft BERT-Tiny selective fine-tune. See LICENSE.txt and provenance.json. Install torch and transformers. Load this directory using AutoModelForSequenceClassification and AutoTokenizer with local_files_only=True, trust_remote_code=False, use_safetensors=True for the model. Match the tokenizer maximum length to metrics.json bert.sequence_length (64 for legacy exports). Labels in labels.json. No training dataset included.")
                 else:
                     for f in ("config.json","vocab.json","labels.json","metrics.json","manifest.json","model.safetensors"): z.write(out/f,f)
                     z.write(ROOT/"modelbuilder"/"engine.py","engine.py")

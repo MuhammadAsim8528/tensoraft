@@ -68,8 +68,20 @@ with tempfile.TemporaryDirectory(prefix="tensoraft-browser-") as temp:
         click("Review build plan")
         wait("document.body.innerText.includes('Design review') && document.body.innerText.includes('Create reviewed model')")
         assert eval_js("document.body.innerText.includes('Maximum parameters')")
+        def family(value):
+            assert eval_js("(function(){let s=[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>o.value==='scratch_lm'));s.value="+json.dumps(value)+";s.dispatchEvent(new Event('change',{bubbles:true}));return true})()")
+        family("scratch")
+        wait("document.body.innerText.includes('Encoder and training settings')")
+        eval_js("(function(){let s=[...document.querySelectorAll('label')].find(e=>e.firstElementChild?.textContent==='Blocks').querySelector('select');s.value='2';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()")
+        wait("document.body.innerText.includes('Encoder block 02')")
+        click("Review build plan")
+        wait("document.body.innerText.includes('Design review') && document.body.innerText.includes('Block 2')")
+        family("pretrained_bert")
+        wait("document.body.innerText.includes('Fine-tuning and training settings')")
+        click("Review build plan")
+        wait("document.body.innerText.includes('Maximum trainable parameters') && document.body.innerText.includes('Create reviewed model')")
         assert not errors, errors
-        print("PASS: live browser project library, project settings, trash confirmation cancel, experiment queue controls, compute page, workspace settings, decoder design review; no captured uncaught JS errors.")
+        print("PASS: live browser project library, project settings, trash confirmation cancel, experiment queue controls, compute page, workspace settings, three model-family design reviews and independent encoder block controls; no captured uncaught JS errors.")
     finally:
         if ws: ws.close()
         process.terminate()

@@ -1,6 +1,6 @@
 import { api, el, btn, field, props, block, table, note } from "./ui.js";
 import {applyTheme,projectSettings,library,computePage,settings} from "./settings.js";
-import {methodOf,familyOf,defaults,designControls,planCard,graphNodes,metricsFor,scoreLabel,datasetView,playground} from "./model_views.js";
+import {methodOf,familyOf,defaults,effectiveConfig,designControls,planCard,graphNodes,architectureEditor,configDiff,metricsFor,evaluationDetails,scoreLabel,datasetView,playground} from "./model_views.js";
 const $=s=>document.querySelector(s), S={project:null,projects:[],families:[],view:"Overview",runs:[],selected:null,run:null,pending:false,active:false};
 const sections=[["Overview","01"],["Architecture","02"],["Data","03"],["Experiments","04"],["Playground","05"],["Releases","06"],["Compute","07"],["Operations","08"]];
 
@@ -17,7 +17,7 @@ function intro(){
  const name=field(f,"Name","input",""),objective=field(f,"What should the model learn?","textarea","");
  name.maxLength=100;objective.maxLength=2000;name.placeholder="e.g. Research abstract completion";objective.placeholder="Describe the expected inputs, outputs and intended use.";
  f.append(note("Your brief is saved as project context. Automatic AI interpretation is not connected yet; the following design uses explicit selections."));
- const design=block(wrap,"2 / Model design"),controls=designControls(design,S.families,defaults("scratch"));
+ const design=block(wrap,"2 / Model design"),controls=designControls(design,S.families,defaults(S.families,"scratch"));
  const review=block(wrap,"3 / Review");review.append(note("Review the validated architecture and execution steps before creating the project."));
  let generation=0;
  const previewButton=button("Review build plan",async()=>{
@@ -49,7 +49,7 @@ function overview(r){
   planCard(review,plan);
   const detach=Boolean(c.dataset_id&&familyOf(S.families,config).dataset_format!==f.dataset_format);
   if(detach)review.append(note("Changing task detaches the current incompatible dataset. Previous revisions and datasets are preserved."));
-  review.append(button("Apply reviewed configuration",async()=>{if(id!==generation)throw Error("Review the updated design");if(detach&&!confirm("Detach the current dataset from the new revision?"))return;await saveConfig({...plan.config,detach_dataset:detach})},"primary"))
+  review.append(button("Apply reviewed configuration",async()=>{if(id!==generation||S.project?.id!==p.id||S.project?.rev!==p.rev)throw Error("Review the current revision");if(detach&&!confirm("Detach the current dataset from the new revision?"))return;await saveConfig({...plan.config,detach_dataset:detach})},"primary"))
  }));
  const ready=S.runs.some(x=>x.state==="succeeded"&&x.rev===p.rev),needsData=f.requires_dataset&&!c.dataset_id;
  const next=block(r,"Next step");
@@ -57,29 +57,22 @@ function overview(r){
  next.append(el("p",S.active?"A run is pending or active. Inspect its progress.":needsData?"Import a compatible dataset to unlock training.":ready?"A trained model is available for this revision.":"Review the architecture and submit a training job."),button(target==="Data"?"Open data":target==="Playground"?"Open playground":"Open experiments",()=>{S.view=target;render()},"primary"),button("Inspect architecture",()=>{S.view="Architecture";render()}))
 }
 function architecture(r){
- const p=S.project,c=p.config,hf=methodOf(c)==="pretrained_bert",lm=methodOf(c)==="scratch_lm",width=hf?128:c.width,nodes=graphNodes(c),d=c.decoder||defaults("scratch_lm").decoder;
+ const p=S.project,c=effectiveConfig(S.families,p.config),f=familyOf(S.families,c),nodes=graphNodes(S.families,c);
  if(!nodes.some(n=>n[0]===S.selected))S.selected=nodes[2]?.[0]||nodes[0][0];
  r.append(el("p","Architecture / forward pass","eyebrow"));
  let graph=el("div",null,"graph spaced");
  for(const [id,label,meta] of nodes){if(graph.children.length)graph.append(el("div",null,"connector"));let node=button("",()=>{S.selected=id;render()},"node"+(id===S.selected?" selected":""));node.setAttribute("aria-pressed",String(id===S.selected));node.append(el("strong",label),el("small",meta));graph.append(node)}
  r.append(graph);
  const ins=$("#inspector"),n=nodes.find(x=>x[0]===S.selected);
- ins.append(el("h3",n[1]),el("code",n[0],"muted"),el("p",n[2],"muted"),props([["Width",width],["Task",familyOf(S.families,c).task],["Revision",p.rev]]));
- const form=el("div",null,"stack"),fields={};let options={};
- if(lm){
-  if(n[0]==="embed"){options={width:[16,32,64],context_length:[64,128]};form.append(note("Token and positional embeddings change together."))}
-  else if(n[0].startsWith("decoder.")){options={heads:[2,4,8],layers:[1,2],ffn_multiplier:[2,4],activation:["gelu_new","relu","silu"]};form.append(note("These portable GPT-style settings apply to every decoder block. New dimensions or activations require retraining."))}
-  else form.append(note("This node has a fixed contract in the supported decoder family. Arbitrary replacement is not yet supported."));
- }else options=hf?{epochs:[1,2,3,4]}:{width:[16,32,64],heads:[2,4,8],layers:[1,2],epochs:Array.from({length:12},(_,i)=>i+1)};
- for(const [k,opts] of Object.entries(options))fields[k]=field(form,k.replaceAll("_"," "),"select",c[k]??d[k],opts.map(x=>[x,String(x)]));
+ ins.append(el("h3",n[1]),el("code",n[0],"muted"),el("p",n[2],"muted"),props([["Width",f.design.fixed?.width??c.width],["Task",f.task],["Revision",p.rev]]));
+ const form=el("div",null,"stack"),read=architectureEditor(form,S.families,c,n[0]);
  let review=el("div",null,"stack"),generation=0;form.addEventListener("change",()=>{generation++;review.replaceChildren()});
- if(Object.keys(fields).length)form.append(button("Review architecture change",async()=>{
-  const id=++generation,next={...c,...(lm?{decoder:{...d}}:{})},changes=[];
-  for(const [k,v] of Object.entries(fields)){let container=lm&&k in d?next.decoder:next,value=k==="activation"?v.value:Number(v.value);if(container[k]!==value)changes.push([k,String(container[k])+" → "+String(value)]);container[k]=value}
+ if(read)form.append(button("Review architecture change",async()=>{
+  const id=++generation,next=read(),changes=configDiff(c,next);
   if(!changes.length){review.replaceChildren(note("No changes to apply."));return}
   const plan=await api("/design/preview","POST",next);if(id!==generation)return;
-  review.replaceChildren(el("h3","Proposed changes"),props(changes),note("A new immutable revision will be created. Existing trained artifacts stay unchanged."));if(plan.estimated_max_parameters)review.append(props([["Maximum parameters",plan.estimated_max_parameters.toLocaleString()]]));
-  review.append(button("Apply architecture change",async()=>{if(id!==generation)throw Error("Review the updated changes");await saveConfig(plan.config)},"primary"))
+  review.replaceChildren(el("h3","Proposed changes"),props(changes),note("A new immutable revision will be created. Existing trained artifacts stay unchanged."));if(plan.estimated_max_parameters)review.append(props([["Maximum parameters",plan.estimated_max_parameters.toLocaleString()],["Maximum trainable parameters",plan.estimated_max_trainable_parameters?.toLocaleString()??"—"]]));
+  review.append(button("Apply architecture change",async()=>{if(id!==generation||S.project?.id!==p.id||S.project?.rev!==p.rev)throw Error("Review the current revision");await saveConfig(plan.config)},"primary"))
  }),review);
  ins.append(form,button("Full model design",()=>{S.view="Overview";render()}),button("Revision history",async()=>{
   let rows=await api("/projects/"+p.id+"/revisions"),box=el("div",null,"stack");
@@ -88,7 +81,7 @@ function architecture(r){
  }))
 }
 function data(r){let p=S.project;datasetView(r,p,familyOf(S.families,p.config),button,async updated=>{if(S.project?.id===p.id){S.project=updated;await load();render()}})}
-function experiments(r){const launch=button("Train on CPU",async()=>{if(S.pending)return;S.pending=true;try{S.run=await api("/projects/"+S.project.id+"/runs","POST",{expected_revision:S.project.rev,request_key:crypto.randomUUID()});await refreshRuns()}finally{S.pending=false;if(S.view==="Experiments")render()}},"primary");launch.disabled=S.pending||(familyOf(S.families,S.project.config).requires_dataset&&!S.project.config.dataset_id)||!familyOf(S.families,S.project.config).dependencies_present;launch.textContent=S.active?"Queue training":"Train on CPU";$("#actions").append(launch);let b=block(r,"Runs");if(familyOf(S.families,S.project.config).requires_dataset&&!S.project.config.dataset_id)b.append(note("Import a compatible dataset to enable training."));b.append(note("One local CPU worker, up to ten pending runs across all projects. Queued jobs run in order; held jobs require explicit resume after restart."));if(!S.runs.length){b.append(note("No experiments yet. Training uses the current immutable revision."));return}b.append(table(["Run","Revision","State","Evaluation",""],S.runs.map(x=>[x.id.slice(0,8),x.rev,x.state==="queued"?"Queued #"+x.queue_position:x.state,scoreLabel(x.metrics),button("Inspect",()=>{S.run=x;render()})])));let x=S.run;if(!x)return;let detail=block(r,"Run "+x.id.slice(0,8));detail.append(props([["State",x.state],["Queue position",x.queue_position??"—"],["Revision",x.rev],["Epoch",x.progress?.epoch??"—"],["Loss",x.progress?.loss?.toFixed(4)??"—"]]));if(x.error)detail.append(el("p",x.error,"error"));if(x.state==="held")detail.append(button("Resume held run",async()=>{await api("/runs/"+x.id+"/resume","POST");await refreshRuns();render()},"primary"));if(["running","queued","held"].includes(x.state))detail.append(button(x.state==="running"?"Request cancellation":"Cancel pending run",async()=>{await api("/runs/"+x.id+"/cancel","POST");await refreshRuns();render()}));if(x.metrics){let m=x.metrics;detail.append(props(metricsFor(m)),note(m.fixture||"Held-out results do not guarantee generalization."),button("Open playground",()=>{S.view="Playground";render()}))}
+function experiments(r){const launch=button("Train on CPU",async()=>{if(S.pending)return;S.pending=true;try{S.run=await api("/projects/"+S.project.id+"/runs","POST",{expected_revision:S.project.rev,request_key:crypto.randomUUID()});await refreshRuns()}finally{S.pending=false;if(S.view==="Experiments")render()}},"primary");launch.disabled=S.pending||(familyOf(S.families,S.project.config).requires_dataset&&!S.project.config.dataset_id)||!familyOf(S.families,S.project.config).dependencies_present;launch.textContent=S.active?"Queue training":"Train on CPU";$("#actions").append(launch);let b=block(r,"Runs");if(familyOf(S.families,S.project.config).requires_dataset&&!S.project.config.dataset_id)b.append(note("Import a compatible dataset to enable training."));b.append(note("One local CPU worker, up to ten pending runs across all projects. Queued jobs run in order; held jobs require explicit resume after restart."));if(!S.runs.length){b.append(note("No experiments yet. Training uses the current immutable revision."));return}b.append(table(["Run","Revision","State","Evaluation",""],S.runs.map(x=>[x.id.slice(0,8),x.rev,x.state==="queued"?"Queued #"+x.queue_position:x.state,scoreLabel(x.metrics),button("Inspect",()=>{S.run=x;render()})])));let x=S.run;if(!x)return;let detail=block(r,"Run "+x.id.slice(0,8));detail.append(props([["State",x.state],["Queue position",x.queue_position??"—"],["Revision",x.rev],["Epoch",x.progress?.epoch??"—"],["Loss",x.progress?.loss?.toFixed(4)??"—"]]));if(x.error)detail.append(el("p",x.error,"error"));if(x.state==="held")detail.append(button("Resume held run",async()=>{await api("/runs/"+x.id+"/resume","POST");await refreshRuns();render()},"primary"));if(["running","queued","held"].includes(x.state))detail.append(button(x.state==="running"?"Request cancellation":"Cancel pending run",async()=>{await api("/runs/"+x.id+"/cancel","POST");await refreshRuns();render()}));if(x.metrics){let m=x.metrics;detail.append(props(metricsFor(m)),note(m.fixture||"Held-out results do not guarantee generalization."),button("Open playground",()=>{S.view="Playground";render()}));evaluationDetails(r,m)}
 }
 function output(r,release){const ready=S.runs.filter(x=>x.state==="succeeded");if(!ready.length){r.append(note("Train a model before inference or export."));return}playground(r,ready,S.run,button,release)}
 function operations(r){let b=block(r,"Local service health");api("/health").then(h=>{b.append(props([["Database",h.database],["Uptime",h.uptime_seconds+" s"],["Active run",h.active_run||"None"],["Queue availability",h.queue_available?"Available":"Restart required"],["Pending queue limit",h.queue_limit]]),el("pre",JSON.stringify(h.run_counts,null,2)));let a=block(r,"Recent lifecycle events");a.append(table(["Event","Entity","Time"],h.recent_events.map(x=>[x.kind,x.entity.slice(0,8),x.recorded_at])))}).catch(e=>b.append(el("p",e.message,"error")));r.append(note("Local health and audit only. Production telemetry and alerts are not yet installed."))}

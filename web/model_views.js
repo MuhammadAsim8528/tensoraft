@@ -1,41 +1,108 @@
-import {api,el,field,props,block,note} from "./ui.js";
+import {api,el,field,props,block,note,table} from "./ui.js";
 export const methodOf=c=>c.method||"scratch";
 export function familyOf(families,c){const f=families.find(x=>x.id===methodOf(c));if(!f)throw Error("Unknown model family");return f}
-export function defaults(method){return {method,width:32,heads:4,layers:1,epochs:method==="pretrained_bert"?4:8,...(method==="scratch_lm"?{decoder:{context_length:64,ffn_multiplier:4,activation:"gelu_new",batch_size:8,learning_rate:0.003,seed:42}}:{})}}
+const names={width:"Hidden width",heads:"Attention heads",layers:"Blocks",epochs:"Epochs",sequence_length:"Sequence length",context_length:"Context length",ffn_multiplier:"Feed-forward expansion",activation:"Activation",dropout:"Dropout",norm_first:"Normalization order",pooling:"Pooling",batch_size:"Batch size",learning_rate:"Learning rate",weight_decay:"Weight decay",seed:"Training seed",classifier_dropout:"Classifier dropout",train_embeddings:"Embeddings",train_block_0:"Encoder block 01",train_block_1:"Encoder block 02",train_pooler:"Pooler"};
+const nameOf=k=>names[k]||k.replaceAll("_"," ");
+function valueLabel(key,v){
+ if(key==="norm_first")return v?"Pre-norm":"Post-norm";
+ if(key.startsWith("train_"))return v?"Trainable":"Frozen";
+ if(key==="pooling")return {mean:"Masked mean",max:"Masked max",first:"First token"}[v];
+ if(key==="ffn_multiplier")return v+"×";
+ if(key==="dropout"||key==="classifier_dropout")return (v*100).toFixed(0)+"%";
+ return String(v)
+}
+export function defaults(families,method){return structuredClone(familyOf(families,{method}).defaults)}
+export function effectiveConfig(families,c){
+ const f=familyOf(families,c),key=f.design.option_key,base=defaults(families,f.id),out={...base,...structuredClone(c)};
+ out[key]={...base[key],...(c[key]||{})};
+ if(f.id==="scratch")out.encoder.blocks=Array.from({length:out.layers},(_,i)=>({...f.design.block_default,...(c.encoder?.blocks?.[i]||{})}));
+ return out
+}
+function enumControl(parent,key,choices,current){
+ const input=field(parent,nameOf(key),"select",String(current),choices.map(v=>[String(v),valueLabel(key,v)]));
+ return ()=>{const v=choices.find(v=>String(v)===input.value);if(v===undefined)throw Error("Choose "+nameOf(key));return v}
+}
+function groupControls(parent,choices,values,keys=Object.keys(choices)){
+ const readers={};for(const k of keys)if(choices[k])readers[k]=enumControl(parent,k,choices[k],values[k]);
+ if(keys.includes("seed")&&Object.hasOwn(values,"seed")){
+  const x=field(parent,nameOf("seed"),"input",values.seed);Object.assign(x,{type:"number",min:"0",max:"2147483647",step:"1"});
+  readers.seed=()=>{const v=Number(x.value);if(!x.value.trim()||!Number.isInteger(v)||v<0||v>2147483647)throw Error("Invalid training seed");return v}
+ }
+ return ()=>Object.fromEntries(Object.entries(readers).map(([k,read])=>[k,read()]))
+}
 export function designControls(parent,families,initial){
  const choice=field(parent,"Model family","select",methodOf(initial),families.map(f=>[f.id,f.name+" / "+f.task]));
  const detail=el("div",null,"stack");parent.append(detail);
- let controls={},decoderControls={};
- function redraw(){let f=familyOf(families,{method:choice.value}),same=methodOf(initial)===choice.value,c=same?initial:defaults(choice.value);
-  detail.replaceChildren(note(f.description),props([["Task",f.task],["Initialization",f.initialization],["Data",f.dataset_format==="corpus"?"Plain-text corpus":"Labeled CSV"],["Runtime",f.dependencies_present?"Dependencies detected":"Required libraries missing"]]));
-  controls={};decoderControls={};
-  if(choice.value!=="pretrained_bert"){for(const [k,opts] of Object.entries({width:[16,32,64],heads:[2,4,8],layers:[1,2]}))controls[k]=field(detail,k,"select",c[k],opts.map(x=>[x,String(x)]))}
-  else detail.append(note("Fixed pretrained dimensions: hidden size 128, two blocks, two attention heads."));
-  controls.epochs=field(detail,"Epochs","select",c.epochs,Array.from({length:choice.value==="pretrained_bert"?4:12},(_,i)=>[i+1,String(i+1)]));
-  if(choice.value==="scratch_lm"){
-   const d=c.decoder||defaults("scratch_lm").decoder;
-   detail.append(el("h3","Decoder and training settings"));
-   for(const [key,label,opts] of [["context_length","Context length",[64,128]],["ffn_multiplier","Feed-forward expansion",[2,4]],["activation","Activation",["gelu_new","relu","silu"]],["batch_size","Batch size",[4,8]],["learning_rate","Learning rate",[0.001,0.003]]])decoderControls[key]=field(detail,label,"select",d[key],opts.map(x=>[x,String(x)]));
-   decoderControls.seed=field(detail,"Training seed","input",d.seed);Object.assign(decoderControls.seed,{type:"number",min:"0",max:"2147483647",step:"1"});
+ let read=()=>defaults(families,choice.value);
+ function redraw(){
+  const f=familyOf(families,{method:choice.value}),d=f.design,key=d.option_key,c=effectiveConfig(families,methodOf(initial)===f.id?initial:f.defaults);
+  detail.onchange=null;detail.replaceChildren(note(f.description),props([["Task",f.task],["Initialization",f.initialization],["Data",f.dataset_format==="corpus"?"Plain-text corpus":"Labeled CSV"],["Runtime",f.dependencies_present?"Dependencies detected":"Required libraries missing"]]));
+  if(d.fixed)detail.append(props(Object.entries(d.fixed).map(([k,v])=>[nameOf(k),v])));
+  const top=groupControls(detail,d.top_choices,c);
+  detail.append(el("h3",({scratch:"Encoder and training settings",pretrained_bert:"Fine-tuning and training settings",scratch_lm:"Decoder and training settings"})[f.id]));
+  const options=groupControls(detail,d.choices,c[key],[...Object.keys(d.choices),"seed"]);
+  let blockReaders=[],blockArea=null;
+  if(f.id==="scratch"){
+   detail.append(note("Each block has independent feed-forward width, activation, dropout and normalization. Token width and attention head count are shared."));blockArea=el("div",null,"stack");detail.append(blockArea);
+   function drawBlocks(values){
+    const count=top().layers;blockArea.replaceChildren();blockReaders=[];
+    for(let i=0;i<count;i++){const section=block(blockArea,"Encoder block "+String(i+1).padStart(2,"0"));blockReaders.push(groupControls(section,d.block_choices,values[i]||d.block_default))}
+   }
+   drawBlocks(c.encoder.blocks);
+   detail.onchange=e=>{if(e.target.closest("label")?.firstElementChild?.textContent===nameOf("layers")){let values=blockReaders.map(fn=>fn());drawBlocks(values)}};
   }
+  if(f.id==="pretrained_bert")detail.append(note("The classification head is always trainable. Frozen groups retain their original weights. Width, attention heads and layer count are fixed by the checkpoint."));
+  read=()=>{const next={...defaults(families,f.id),...top(),[key]:options()};if(f.id==="scratch")next.encoder.blocks=blockReaders.map(fn=>fn());return next}
  }
- choice.onchange=redraw;redraw();
- return {read:()=>({...defaults(choice.value),...Object.fromEntries(Object.entries(controls).map(([k,v])=>[k,Number(v.value)])),...(choice.value==="scratch_lm"?{decoder:Object.fromEntries(Object.entries(decoderControls).map(([k,v])=>[k,k==="activation"?v.value:Number(v.value)]))}:{})}),choice}
+ choice.onchange=redraw;redraw();return {read:()=>read(),choice}
 }
 export function planCard(parent,plan){
- parent.replaceChildren(el("h2","Design review"),props([["Family",plan.family.name],["Task",plan.family.task],["Initialization",plan.family.initialization],["Local data requirement",plan.family.requires_dataset?"Required":"Optional fixture"],["Maximum parameters",plan.estimated_max_parameters?.toLocaleString()??"Depends on vocabulary and labels"],["Epochs",plan.config.epochs]]));
- if(plan.config.decoder)parent.append(props(Object.entries(plan.config.decoder).map(([k,v])=>[k.replaceAll("_"," "),v])));
+ parent.replaceChildren(el("h2","Design review"),props([["Family",plan.family.name],["Task",plan.family.task],["Initialization",plan.family.initialization],["Local data requirement",plan.family.requires_dataset?"Required":"Optional fixture"],["Maximum parameters",plan.estimated_max_parameters?.toLocaleString()??"Depends on vocabulary and labels"],["Maximum trainable parameters",plan.estimated_max_trainable_parameters?.toLocaleString()??"Depends on model"],["Epochs",plan.config.epochs]]));
+ const c=plan.config,key=c.encoder?"encoder":c.bert?"bert":"decoder";parent.append(props(Object.entries(c[key]).filter(([k])=>k!=="blocks").map(([k,v])=>[nameOf(k),valueLabel(k,v)])));
+ for(const [i,b] of (c.encoder?.blocks||[]).entries())parent.append(el("h3","Block "+(i+1)),props(Object.entries(b).map(([k,v])=>[nameOf(k),valueLabel(k,v)])));
  const ol=el("ol");for(const step of plan.steps)ol.append(el("li",step));parent.append(ol,note(plan.limitations.join(" ")));
 }
-export function graphNodes(c){
- const method=methodOf(c),w=c.width,h=c.heads;
- if(method==="pretrained_bert")return [["embed","WordPiece embedding","Frozen · width 128"],["bert.0","Encoder block 01","Frozen · 2 attention heads"],["bert.1","Encoder block 02","Trainable · 2 attention heads"],["pool","Pooler","Trainable"],["head","Classification head","Trainable · dataset labels"]];
- if(method==="scratch_lm"){const d=c.decoder||defaults(method).decoder;return [["tokenizer","Byte-level BPE tokenizer","Train-only vocabulary · up to 512 tokens"],["embed","Token + position embedding","Width "+w+" · context "+d.context_length],...Array.from({length:c.layers},(_,i)=>["decoder."+i,"Causal decoder "+String(i+1).padStart(2,"0"),h+" heads · causal mask · MLP "+d.ffn_multiplier*w+" / "+d.activation]),["norm","Final layer normalization","Width "+w],["head","Language modeling head","Vocabulary logits · tied embeddings"]]}
- return [["embed","Token embedding","Width "+w],["pos","Position embedding","Sequence length 24"],...Array.from({length:c.layers},(_,i)=>["encoder."+i,"Encoder block "+String(i+1).padStart(2,"0"),w+" hidden · "+h+" attention heads"]),["pool","Mean pooling","Masked sequence reduction"],["head","Classification head","Dataset-defined labels"]];
+export function graphNodes(families,raw){
+ const c=effectiveConfig(families,raw),method=methodOf(c),w=c.width,h=c.heads;
+ if(method==="pretrained_bert"){const d=c.bert,status=k=>d[k]?"Trainable":"Frozen";return [["embed","WordPiece embedding",status("train_embeddings")+" · width 128 · sequence "+d.sequence_length],["bert.0","Encoder block 01",status("train_block_0")+" · 2 attention heads · FFN 512"],["bert.1","Encoder block 02",status("train_block_1")+" · 2 attention heads · FFN 512"],["pool","Pooler",status("train_pooler")],["head","Classification head","Trainable · dropout "+valueLabel("classifier_dropout",d.classifier_dropout)]]}
+ if(method==="scratch_lm"){const d=c.decoder;return [["tokenizer","Byte-level BPE tokenizer","Train-only vocabulary · up to 512 tokens"],["embed","Token + position embedding","Width "+w+" · context "+d.context_length],...Array.from({length:c.layers},(_,i)=>["decoder."+i,"Causal decoder "+String(i+1).padStart(2,"0"),h+" heads · causal mask · MLP "+d.ffn_multiplier*w+" / "+d.activation]),["norm","Final layer normalization","Width "+w],["head","Language modeling head","Vocabulary logits · tied embeddings"]]}
+ const d=c.encoder;return [["embed","Token embedding","Width "+w+" · train-only vocabulary"],["pos","Position embedding","Sequence length "+d.sequence_length],...d.blocks.map((b,i)=>["encoder."+i,"Encoder block "+String(i+1).padStart(2,"0"),h+" heads · FFN "+b.ffn_multiplier*w+" · "+b.activation+" · "+valueLabel("norm_first",b.norm_first)]),["pool","Sequence pooling",valueLabel("pooling",d.pooling)],["head","Classification head","Dataset-defined labels"]];
+}
+export function architectureEditor(parent,families,raw,node){
+ const c=effectiveConfig(families,raw),f=familyOf(families,c),d=f.design,key=d.option_key,opts=c[key];let topKeys=[],optionKeys=[],blockIndex=null;
+ if(f.id==="scratch"){
+  if(node==="embed")topKeys=["width"];
+  else if(node==="pos")optionKeys=["sequence_length"];
+  else if(node.startsWith("encoder.")){blockIndex=Number(node.split(".")[1]);topKeys=["heads"];parent.append(note("Block-specific settings apply only to this block; attention head count is shared."))}
+  else if(node==="pool")optionKeys=["pooling"];
+ }else if(f.id==="pretrained_bert"){
+  optionKeys=({embed:["train_embeddings","sequence_length"],"bert.0":["train_block_0"],"bert.1":["train_block_1"],pool:["train_pooler"],head:["classifier_dropout"]})[node]||[];
+  parent.append(note("Pretrained checkpoint dimensions are fixed. Weight groups can be frozen or trained without changing their shapes."));
+ }else if(node==="embed"){topKeys=["width"];optionKeys=["context_length"]}
+ else if(node.startsWith("decoder.")){topKeys=["heads","layers"];optionKeys=["ffn_multiplier","activation"];parent.append(note("These portable GPT-style settings apply to all decoder blocks."))}
+ if(!topKeys.length&&!optionKeys.length&&blockIndex===null){parent.append(note("This node has a fixed contract in this model family. Use Full model design for training settings."));return null}
+ const top=groupControls(parent,d.top_choices,c,topKeys),option=groupControls(parent,d.choices,opts,optionKeys),readBlock=blockIndex===null?null:groupControls(parent,d.block_choices,opts.blocks[blockIndex]);
+ return ()=>{const next=structuredClone(c);Object.assign(next,top());Object.assign(next[key],option());if(readBlock)Object.assign(next.encoder.blocks[blockIndex],readBlock());return next}
+}
+export function configDiff(before,after,prefix=""){
+ const rows=[];for(const k of Object.keys(after)){
+  if(k==="dataset_id")continue;
+  const path=prefix?prefix+"."+k:k,v=after[k],old=before?.[k];
+  if(v!==null&&typeof v==="object")rows.push(...configDiff(old,v,path));
+  else if(old!==v)rows.push([path,String(old??"—")+" → "+String(v)])
+ }return rows
 }
 export function metricsFor(m){
  if(!m)return [];
- return [["Initialization",m.initialization],["Parameters",m.parameters?.toLocaleString()??"—"],...(m.task==="causal_lm"?[["Vocabulary",m.vocab_size],["Context",m.context_length],["Test perplexity",m.test.perplexity.toFixed(3)],["Test loss",m.test.loss.toFixed(4)],["Held-out target tokens",m.test.count],["Activation",m.decoder?.activation??"—"],["Feed-forward multiplier",m.decoder?.ffn_multiplier??"—"],["Training seed",m.decoder?.seed??"—"]]:[["Test accuracy",(m.test.accuracy*100).toFixed(1)+"%"],["Macro F1",m.test.macro_f1.toFixed(3)],["Test examples",m.test.count]]),["Training seconds",m.seconds]]
+ const base=[["Initialization",m.initialization],["Parameters",m.parameters?.toLocaleString()??"—"],...(m.trainable_parameters!=null?[["Trainable parameters",m.trainable_parameters.toLocaleString()]]:[])];
+ if(m.task==="causal_lm")base.push(["Vocabulary",m.vocab_size],["Context",m.context_length],["Test perplexity",m.test.perplexity.toFixed(3)],["Test loss",m.test.loss.toFixed(4)],["Held-out target tokens",m.test.count],["Activation",m.decoder?.activation??"—"],["Feed-forward multiplier",m.decoder?.ffn_multiplier??"—"],["Training seed",m.decoder?.seed??"—"]);
+ else base.push(["Test accuracy",(m.test.accuracy*100).toFixed(1)+"%"],["Macro F1",m.test.macro_f1.toFixed(3)],["Test examples",m.test.count],...(m.sequence_length?[["Sequence length",m.sequence_length]]:[]));
+ return [...base,["Training seconds",m.seconds]]
+}
+export function evaluationDetails(parent,m){
+ if(m.parameter_groups){const section=block(parent,"Parameter groups");section.append(table(["Group","Parameters","Policy"],Object.entries(m.parameter_groups).map(([k,v])=>[k,v.parameters.toLocaleString(),v.trainable?"Trainable":"Frozen"])));if(m.frozen_parameters_verified)section.append(note(Object.values(m.parameter_groups).some(v=>!v.trainable)?"Frozen parameter hashes verified unchanged.":"All parameter groups were trainable."))}
+ if(m.test?.per_class&&m.labels){const section=block(parent,"Held-out class metrics");section.append(table(["Class","Precision","Recall","F1","Support"],m.test.per_class.map((x,i)=>[m.labels[i],x.precision.toFixed(3),x.recall.toFixed(3),x.f1.toFixed(3),x.support])));section.append(el("h3","Confusion matrix"),note("Rows = true classes; columns = predicted classes."),table(["True / predicted",...m.labels],m.test.confusion_matrix.map((r,i)=>[m.labels[i],...r])))}
+ if(m.history?.length){const section=block(parent,"Epoch history"),lm=m.task==="causal_lm";section.append(table(["Epoch","Training loss",lm?"Validation perplexity":"Validation macro F1"],m.history.map(x=>[x.epoch,x.loss.toFixed(4),lm?x.validation.perplexity.toFixed(3):x.validation.macro_f1.toFixed(3)])))}
 }
 export function scoreLabel(m){return !m?"—":m.task==="causal_lm"?"PPL "+m.test.perplexity.toFixed(2):"F1 "+m.test.macro_f1.toFixed(3)}
 export function datasetView(r,p,family,button,onSaved){
