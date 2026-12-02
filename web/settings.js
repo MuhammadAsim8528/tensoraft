@@ -28,19 +28,25 @@ export function library(root,button,open,onChanged){
  async function load(){let id=++generation;result.replaceChildren(el("p","Loading…","muted"));try{let items=await api("/projects?status="+status.value);if(id!==generation)return;rows=items;draw()}catch(e){if(id===generation)result.replaceChildren(el("p",e.message,"error"))}}
  status.addEventListener("change",load);search.addEventListener("input",draw);load()
 }
-export function computePage(root,p,button){
+export function computePage(root,p,button,families=[]){
  const b=block(root,"Execution environment");b.append(el("p","Reading local hardware…","muted"));
  api("/compute").then(c=>{
   let l=c.local;b.replaceChildren(el("h2","Execution environment"),props([["Operating system",l.system],["Python",l.python],["PyTorch",l.torch],["Local execution",l.execution],["CUDA detected",l.cuda_detected?"Yes":"No"],["Free disk",(l.disk_free_bytes/1073741824).toFixed(1)+" GiB"],["Pretrained libraries",l.pretrained_dependencies?"Installed":"Missing"]]));
   for(const dev of l.devices)b.append(props([["Detected accelerator",dev.name],["VRAM",(dev.memory_bytes/1073741824).toFixed(1)+" GiB"]]));
   b.append(note("The local service runs CPU jobs only. Detected hardware does not imply the local GPU runner is implemented."));
+  const family=p?families.find(x=>x.id===(p.config.method||"scratch")):null;
   const box=block(root,"External compute");for(const x of c.providers){
    const row=el("section",null,"provider-row");row.append(el("h3",x.name),el("span",x.state.replaceAll("_"," "),"mono muted"),el("p",x.detail,"muted"));
    const actions=el("div",null,"row");if(x.url)actions.append(link(x.url,"Open provider"));if(x.docs)actions.append(link(x.docs,"Setup documentation"));
-   if(x.mode!=="unavailable"){if(p&&(!p.config.method||p.config.method==="scratch")){actions.append(button("Download training notebook",()=>{location.href="/api/projects/"+p.id+"/notebook?revision="+p.rev}))}else row.append(note(p?"Notebook export for this model family is not supported yet.":"Open an active scratch project to export its notebook."))}
+   if(x.mode!=="unavailable"){
+    if(!p)row.append(note("Open an active model project to export its notebook."));
+    else if(!family?.notebook)row.append(note("Notebook export is unavailable for this model family."));
+    else if(family.requires_dataset&&!p.config.dataset_id)row.append(note("Import the compatible dataset before exporting the notebook."));
+    else actions.append(button("Download training notebook",()=>{location.href="/api/projects/"+p.id+"/notebook?revision="+p.rev}));
+   }
    row.append(actions);box.append(row)
   }
-  box.append(note("Notebook export is a real manual execution path, not an account connection. Results must be downloaded from the provider; automatic result import and remote job control are pending."));
+  box.append(note("All three supported model families can export their reviewed training source as a notebook. CPU execution is verified; CUDA execution must be verified on a GPU runtime. This is a manual execution path, not an account connection. Automatic result import and remote job control are pending."));
  }).catch(e=>b.replaceChildren(el("p",e.message,"error")))
 }
 export function settings(root,button){

@@ -114,7 +114,7 @@ def home():
     return FileResponse(ROOT/"web"/"index.html",headers={"Cache-Control":"no-store"})
 @app.get("/assets/{name}")
 def asset(name:str):
-    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript","model_views.js":"application/javascript"}
+    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript","model_views.js":"application/javascript","layout.js":"application/javascript"}
     if name not in types: raise HTTPException(404,"Asset not found")
     return FileResponse(ROOT/"web"/name,media_type=types[name],headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 @app.get("/api/projects")

@@ -35,7 +35,8 @@ def test_language_model_api(tmp_path,monkeypatch):
         assert r.json()["dataset"]["format"]=="corpus" and r.json()["project"]["rev"]==2
         incompatible={k:v for k,v in config.items() if k!="decoder"};incompatible.update(method="scratch",expected_revision=2)
         assert c.put(f"/api/projects/{pid}/spec",json=incompatible).status_code==409
-        assert c.get(f"/api/projects/{pid}/notebook?revision=2").status_code==422
+        nb=c.get(f"/api/projects/{pid}/notebook?revision=2")
+        assert nb.status_code==200 and nb.json()["metadata"]["tensoraft"]["method"]=="scratch_lm"
         r=c.post(f"/api/projects/{pid}/runs",json={"expected_revision":2,"request_key":"lm-api-real"})
         assert r.status_code==202,r.text
         rid=r.json()["id"]

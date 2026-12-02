@@ -5,7 +5,7 @@ def test_assets(tmp_path,monkeypatch):
     monkeypatch.setattr(api,"DATA",tmp_path); monkeypatch.setattr(api,"DB",tmp_path/"state.db")
     with TestClient(api.app) as c:
         assert "Tensoraft | Model workbench" in c.get("/").text
-        for name in ("mark.svg","workbench.css","workbench.js","ui.js"):
+        for name in ("mark.svg","workbench.css","workbench.js","ui.js","layout.js","model_views.js","settings.js"):
             r=c.get("/assets/"+name)
             assert r.status_code==200 and r.headers["cache-control"]=="no-store"
         assert c.get("/assets/api.py").status_code==404

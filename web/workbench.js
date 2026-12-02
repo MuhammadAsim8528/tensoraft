@@ -1,16 +1,26 @@
 import { api, el, btn, field, props, block, table, note } from "./ui.js";
+import {setupLayout} from "./layout.js";
 import {applyTheme,projectSettings,library,computePage,settings} from "./settings.js";
 import {methodOf,familyOf,defaults,effectiveConfig,designControls,planCard,graphNodes,architectureEditor,configDiff,metricsFor,evaluationDetails,scoreLabel,datasetView,playground} from "./model_views.js";
 const $=s=>document.querySelector(s), S={project:null,projects:[],families:[],view:"Overview",runs:[],selected:null,run:null,pending:false,active:false};
+const layout=setupLayout();
 const sections=[["Overview","01"],["Architecture","02"],["Data","03"],["Experiments","04"],["Playground","05"],["Releases","06"],["Compute","07"],["Operations","08"]];
 
 function msg(text=""){ $("#message").textContent=text; }
 async function action(fn){try{msg();await fn()}catch(e){msg(e.message)}}
 function button(text,fn,cls){return btn(text,()=>action(fn),cls)}
-function nav(){ $("#global-nav").replaceChildren(...["Projects","Settings"].map(v=>button(v,()=>{S.view=v;render()},S.view===v?"active":""))); $("#nav").replaceChildren(...sections.map(([n,k])=>button(k+"  "+n,()=>{if(!S.project){S.view="Projects";render();return}S.view=n;render()},S.view===n&&S.project?"active":"")));$("#projects").replaceChildren(...S.projects.map(p=>button(p.title,()=>openProject(p),S.project?.id===p.id?"active":""))) }
+function navButton(label,fn,active,disabled=false){const b=button(label,fn,active?"active":"");b.title=label;b.disabled=disabled;if(active)b.setAttribute("aria-current","page");return b}
+function projectList(){const query=$("#project-filter").value.trim().toLowerCase(),matches=S.projects.filter(p=>p.title.toLowerCase().includes(query));$("#projects").replaceChildren(...matches.map(p=>navButton(p.title,()=>openProject(p),S.project?.id===p.id)));if(!matches.length)$("#projects").append(el("p",query?"No matching projects":"No active projects","nav-empty muted"))}
+function nav(){
+ $("#global-nav").replaceChildren(...["Projects","Settings"].map(v=>navButton(v,()=>{S.view=v;layout.closeNavigation();render()},S.view===v)));
+ $("#nav").replaceChildren(...sections.map(([n,k])=>navButton(k+"  "+n,()=>{S.view=n;layout.closeNavigation();render()},S.view===n&&!!S.project,!S.project)));
+ projectList()
+}
+$("#project-filter").addEventListener("input",projectList);
 async function load(){S.projects=await api("/projects");if(S.project)S.project=S.projects.find(p=>p.id===S.project.id)||null;nav()}
 async function refreshRuns(){if(!S.project)return;const id=S.project.id, runs=await api("/projects/"+id+"/runs");if(S.project?.id!==id)return;S.runs=runs;S.active=runs.some(r=>["queued","running","cancel_requested"].includes(r.state));S.run=runs.find(r=>r.id===S.run?.id)||runs[0]||null;$("#activity").textContent=S.run?S.run.state+(S.run.progress?" · epoch "+S.run.progress.epoch:""):"No run yet"}
-function head(title,desc,kicker){$("#title").textContent=title;$("#subtitle").textContent=desc;$("#kicker").textContent=kicker;$("#actions").replaceChildren();$("#crumb").textContent=S.project?S.project.title+" / "+S.view:"Projects";$("#revision").textContent=S.project?"rev "+String(S.project.rev).padStart(2,"0"):"";$("#canvas").replaceChildren();$("#inspector").replaceChildren();return $("#canvas")}
+let lastScreen="";
+function head(title,desc,kicker){const screen=(S.project?.id||"workspace")+"/"+S.view;if(screen!==lastScreen){$(".workspace").scrollTop=0;$("#inspector-panel").scrollTop=0;lastScreen=screen}$("#title").textContent=title;$("#subtitle").textContent=desc;$("#kicker").textContent=kicker;$("#actions").replaceChildren();$("#crumb").textContent=S.project?S.project.title+" / "+S.view:"Projects";$("#revision").textContent=S.project?"rev "+String(S.project.rev).padStart(2,"0"):"";$("#canvas").replaceChildren();$("#inspector").replaceChildren();return $("#canvas")}
 function intro(){
  const r=head("Design a model","Define the behavior, choose a real model family, review the design.","CREATE");
  const wrap=el("div",null,"intro"),f=block(wrap,"1 / Model brief");
@@ -61,7 +71,7 @@ function architecture(r){
  if(!nodes.some(n=>n[0]===S.selected))S.selected=nodes[2]?.[0]||nodes[0][0];
  r.append(el("p","Architecture / forward pass","eyebrow"));
  let graph=el("div",null,"graph spaced");
- for(const [id,label,meta] of nodes){if(graph.children.length)graph.append(el("div",null,"connector"));let node=button("",()=>{S.selected=id;render()},"node"+(id===S.selected?" selected":""));node.setAttribute("aria-pressed",String(id===S.selected));node.append(el("strong",label),el("small",meta));graph.append(node)}
+ for(const [id,label,meta] of nodes){if(graph.children.length)graph.append(el("div",null,"connector"));let node=button("",()=>{S.selected=id;render();layout.revealInspector()},"node"+(id===S.selected?" selected":""));node.setAttribute("aria-pressed",String(id===S.selected));node.append(el("strong",label),el("small",meta));graph.append(node)}
  r.append(graph);
  const ins=$("#inspector"),n=nodes.find(x=>x[0]===S.selected);
  ins.append(el("h3",n[1]),el("code",n[0],"muted"),el("p",n[2],"muted"),props([["Width",f.design.fixed?.width??c.width],["Task",f.task],["Revision",p.rev]]));
@@ -85,14 +95,20 @@ function experiments(r){const launch=button("Train on CPU",async()=>{if(S.pendin
 }
 function output(r,release){const ready=S.runs.filter(x=>x.state==="succeeded");if(!ready.length){r.append(note("Train a model before inference or export."));return}playground(r,ready,S.run,button,release)}
 function operations(r){let b=block(r,"Local service health");api("/health").then(h=>{b.append(props([["Database",h.database],["Uptime",h.uptime_seconds+" s"],["Active run",h.active_run||"None"],["Queue availability",h.queue_available?"Available":"Restart required"],["Pending queue limit",h.queue_limit]]),el("pre",JSON.stringify(h.run_counts,null,2)));let a=block(r,"Recent lifecycle events");a.append(table(["Event","Entity","Time"],h.recent_events.map(x=>[x.kind,x.entity.slice(0,8),x.recorded_at])))}).catch(e=>b.append(el("p",e.message,"error")));r.append(note("Local health and audit only. Production telemetry and alerts are not yet installed."))}
-async function openProject(p){S.project=p;S.view="Overview";S.run=null;S.runs=[];S.active=false;S.selected=null;await refreshRuns();if(S.project?.id===p.id)render()}
+async function openProject(p){layout.closeNavigation();S.project=p;S.view="Overview";S.run=null;S.runs=[];S.active=false;S.selected=null;await refreshRuns();if(S.project?.id===p.id)render()}
 function render(){nav();
  if(S.view==="Projects"){let r=head("Projects","Manage active, archived and trashed projects.","WORKSPACE");library(r,button,openProject,load);$("#actions").append(button("New model",()=>{S.project=null;S.view="New";nav();intro()},"primary"));return}
  if(S.view==="Settings"){settings(head("Settings","Workspace preferences, privacy and compute.","WORKSPACE"),button);return}
- if(!S.project){intro();return}const c=S.project.config,r=head(S.project.title,familyOf(S.families,c).name+" / "+familyOf(S.families,c).initialization+" / local CPU",S.view.toUpperCase());$("#actions").append(button("Project settings",()=>{S.view="Project settings";render()}));if(S.view!=="Architecture")$("#inspector").append(el("h3","Model properties"),props([["Revision",S.project.rev],["Task",familyOf(S.families,c).task],["Method",c.method||"scratch"],["Epochs",c.epochs]]));({Overview:overview,Architecture:architecture,Data:data,Experiments:experiments,Playground:r=>output(r,false),Releases:r=>output(r,true),Operations:operations,Compute:r=>computePage(r,S.project,button),"Project settings":r=>projectSettings(r,S.project,button,async p=>{S.project=p;await load();render()},async()=>{S.project=null;S.run=null;S.active=false;S.view="Projects";await load();render()})})[S.view](r)}
-$("#new").onclick=()=>{S.project=null;S.view="New";S.runs=[];S.active=false;S.run=null;S.selected=null;nav();intro();$("#activity").textContent="No active run"};
+ if(!S.project){intro();return}const c=S.project.config,r=head(S.project.title,familyOf(S.families,c).name+" / "+familyOf(S.families,c).initialization+" / local CPU",S.view.toUpperCase());$("#actions").append(button("Project settings",()=>{S.view="Project settings";render()}));if(S.view!=="Architecture")$("#inspector").append(el("h3","Model properties"),props([["Revision",S.project.rev],["Task",familyOf(S.families,c).task],["Method",c.method||"scratch"],["Epochs",c.epochs]]));({Overview:overview,Architecture:architecture,Data:data,Experiments:experiments,Playground:r=>output(r,false),Releases:r=>output(r,true),Operations:operations,Compute:r=>computePage(r,S.project,button,S.families),"Project settings":r=>projectSettings(r,S.project,button,async p=>{S.project=p;await load();render()},async()=>{S.project=null;S.run=null;S.active=false;S.view="Projects";await load();render()})})[S.view](r)}
+$("#new").onclick=()=>{layout.closeNavigation();S.project=null;S.view="New";S.runs=[];S.active=false;S.run=null;S.selected=null;nav();intro();$("#activity").textContent="No active run"};
 $("#theme").onclick=()=>applyTheme(document.documentElement.dataset.theme==="dark"?"light":"dark");
 applyTheme(localStorage.getItem("tensoraft.theme")||"system");
 let polling=false;
 async function poll(){if(polling||document.hidden||!S.project||!S.active)return;polling=true;try{await refreshRuns();if(S.view==="Experiments")render()}catch(e){msg(e.message)}finally{polling=false}}
-setInterval(poll,1800);action(async()=>{S.families=await api("/model-families");await load();$("#connection").textContent="Local API connected";S.view="Projects";render()});
+setInterval(poll,1800);
+async function initialize(){
+ $("#new").disabled=true;$("#connection").textContent="Connecting";msg();
+ try{S.families=await api("/model-families");await load();$("#connection").textContent="Local API connected";$("#new").disabled=false;S.view="Projects";render()}
+ catch(e){$("#connection").textContent="Local API unavailable";const r=head("Workspace unavailable","Check that the local Tensoraft service is running.","CONNECTION");r.append(note(e.message),button("Retry connection",initialize,"primary"))}
+}
+initialize();

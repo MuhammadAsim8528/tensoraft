@@ -19,8 +19,8 @@ def decoder_settings(config):
     return DecoderOptions.model_validate(config.get("decoder") or {}).model_dump()
 FAMILIES={
  "scratch":{"name":"Custom encoder","task":"Text classification","initialization":"Random weights","dataset_format":"classification","requires_dataset":False,"notebook":True,"dependencies":[],"description":"Train a compact transformer encoder and a classification head using labeled text."},
- "pretrained_bert":{"name":"BERT-Tiny","task":"Text classification","initialization":"Pretrained weights","dataset_format":"classification","requires_dataset":True,"notebook":False,"dependencies":["transformers","huggingface_hub"],"description":"Adapt selected embeddings, encoder blocks and pooler of a pinned English checkpoint; train the classification head."},
- "scratch_lm":{"name":"Custom causal decoder","task":"Text generation","initialization":"Random weights","dataset_format":"corpus","requires_dataset":True,"notebook":False,"dependencies":["transformers","tokenizers"],"description":"Train a byte-level BPE tokenizer and a small GPT-style causal decoder from random weights."}
+ "pretrained_bert":{"name":"BERT-Tiny","task":"Text classification","initialization":"Pretrained weights","dataset_format":"classification","requires_dataset":True,"notebook":True,"dependencies":["transformers","huggingface_hub"],"description":"Adapt selected embeddings, encoder blocks and pooler of a pinned English checkpoint; train the classification head."},
+ "scratch_lm":{"name":"Custom causal decoder","task":"Text generation","initialization":"Random weights","dataset_format":"corpus","requires_dataset":True,"notebook":True,"dependencies":["transformers","tokenizers"],"description":"Train a byte-level BPE tokenizer and a small GPT-style causal decoder from random weights."}
 }
 
 def family(config):

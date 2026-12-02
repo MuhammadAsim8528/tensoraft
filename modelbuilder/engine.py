@@ -108,9 +108,12 @@ def weights_hash(m):
     for name,t in sorted(m.state_dict().items()):
         h.update(name.encode()); h.update(t.detach().cpu().contiguous().numpy().tobytes())
     return h.hexdigest()
-def train(out,c,progress=lambda _:None,cancel=lambda:False,dataset=None,device="cpu"):
-    validate(c); opts=encoder_settings(c)
+def validate_device(device):
     if device not in ("cpu","cuda") or (device=="cuda" and not torch.cuda.is_available()): raise ValueError("Requested device unavailable")
+    return device
+
+def train(out,c,progress=lambda _:None,cancel=lambda:False,dataset=None,device="cpu"):
+    validate(c); opts=encoder_settings(c); validate_device(device)
     out=Path(out); out.mkdir(parents=True,exist_ok=False)
     torch.set_num_threads(1); torch.manual_seed(opts["seed"])
     labels=dataset["labels"] if dataset else LABELS

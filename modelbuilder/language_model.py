@@ -4,7 +4,7 @@ from pathlib import Path
 import torch
 from tokenizers import Tokenizer,models,pre_tokenizers,decoders,trainers
 from transformers import GPT2Config,GPT2LMHeadModel
-from .engine import weights_hash,validate
+from .engine import weights_hash,validate,validate_device
 from .corpus import SPECIAL
 from .families import decoder_settings
 
@@ -42,8 +42,8 @@ def batch_args(x):
     mask=x.ne(PAD)
     return {"input_ids":x,"attention_mask":mask.long(),"labels":x.masked_fill(~mask,-100),"use_cache":False}
 
-def train_lm(out,c,dataset,progress=lambda _:None,cancel=lambda:False):
-    validate(c)
+def train_lm(out,c,dataset,progress=lambda _:None,cancel=lambda:False,device="cpu"):
+    validate(c); validate_device(device)
     if not dataset or dataset.get("format")!="corpus": raise ValueError("Import a text corpus")
     if c.get("method")!="scratch_lm": raise ValueError("Wrong model family")
     if cancel(): raise InterruptedError("Cancelled")
@@ -53,9 +53,9 @@ def train_lm(out,c,dataset,progress=lambda _:None,cancel=lambda:False):
     train_docs,val_docs,test_docs=dataset["splits"]
     tok=tokenizer_from_train(train_docs)
     n=tok.get_vocab_size()
-    train,val,test=[batches_for(docs,tok,context) for docs in (train_docs,val_docs,test_docs)]
+    train,val,test=[batches_for(docs,tok,context).to(device) for docs in (train_docs,val_docs,test_docs)]
     config=GPT2Config(vocab_size=n,n_positions=context,n_embd=c["width"],n_layer=c["layers"],n_head=c["heads"],n_inner=c["width"]*d["ffn_multiplier"],activation_function=d["activation"],pad_token_id=PAD,bos_token_id=BOS,eos_token_id=EOS,resid_pdrop=0.,embd_pdrop=0.,attn_pdrop=0.,use_cache=False)
-    model=GPT2LMHeadModel(config)
+    model=GPT2LMHeadModel(config).to(device)
     initial=weights_hash(model)
     opt=torch.optim.AdamW(model.parameters(),lr=d["learning_rate"])
     def evaluate(rows):
@@ -72,7 +72,7 @@ def train_lm(out,c,dataset,progress=lambda _:None,cancel=lambda:False):
     baseline=evaluate(val); history=[]; best=float("inf"); checkpoint=None; start=time.monotonic()
     for epoch in range(c["epochs"]):
         model.train(); losses=[]
-        for idx in torch.randperm(len(train)).split(batch):
+        for idx in torch.randperm(len(train),device=device).split(batch):
             if cancel(): raise InterruptedError("Cancelled")
             opt.zero_grad()
             loss=model(**batch_args(train[idx])).loss
@@ -85,8 +85,8 @@ def train_lm(out,c,dataset,progress=lambda _:None,cancel=lambda:False):
     model.load_state_dict(checkpoint)
     final=weights_hash(model)
     if final==initial: raise RuntimeError("Weights did not change")
-    metrics={"task":"causal_lm","initialization":"random","parameters":sum(p.numel() for p in model.parameters()),"vocab_size":n,"context_length":context,"decoder":d,"dataset_digest":hashlib.sha256(json.dumps(dataset,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest(),"initial_hash":initial,"trained_hash":final,"baseline_validation":baseline,"test":evaluate(test),"history":history,"seconds":round(time.monotonic()-start,3),"device":"cpu","fixture":"Held-out document token metrics; tiny model, not a general-purpose assistant."}
-    model.save_pretrained(out,safe_serialization=True)
+    metrics={"task":"causal_lm","initialization":"random","parameters":sum(p.numel() for p in model.parameters()),"vocab_size":n,"context_length":context,"decoder":d,"dataset_digest":hashlib.sha256(json.dumps(dataset,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest(),"initial_hash":initial,"trained_hash":final,"baseline_validation":baseline,"test":evaluate(test),"history":history,"seconds":round(time.monotonic()-start,3),"device":device,"fixture":"Held-out document token metrics; tiny model, not a general-purpose assistant."}
+    model.to("cpu"); model.save_pretrained(out,safe_serialization=True)
     tok.save(str(out/"tokenizer.json"))
     for name,obj in (("metrics.json",metrics),("recipe.json",c)):
         (out/name).write_text(json.dumps(obj,indent=2),encoding="utf-8")

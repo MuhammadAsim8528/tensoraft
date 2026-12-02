@@ -4,7 +4,7 @@ from pathlib import Path
 import torch
 from huggingface_hub import snapshot_download
 from transformers import AutoTokenizer,AutoModelForSequenceClassification
-from .engine import weights_hash,bert_settings,classification_metrics
+from .engine import weights_hash,bert_settings,classification_metrics,validate_device
 
 MODEL_ID="google/bert_uncased_L-2_H-128_A-2"
 REVISION="12e6feda7b005864b03bd5f7f5b6a7d00f24c82e"
@@ -31,7 +31,8 @@ def set_trainable(model,opts):
     if any(v["parameters"]==0 for v in counts.values()): raise ValueError("Missing expected parameter group")
     return counts
 
-def train_pretrained(out,c,dataset,cache,progress=lambda _:None,cancel=lambda:False):
+def train_pretrained(out,c,dataset,cache,progress=lambda _:None,cancel=lambda:False,device="cpu"):
+    validate_device(device)
     out=Path(out); out.mkdir(parents=True,exist_ok=False)
     if not dataset: raise ValueError("Upload a dataset before pretrained adaptation")
     labels=dataset["labels"]; splits=dataset["splits"]
@@ -44,11 +45,12 @@ def train_pretrained(out,c,dataset,cache,progress=lambda _:None,cancel=lambda:Fa
     model,info=AutoModelForSequenceClassification.from_pretrained(path,num_labels=len(labels),classifier_dropout=opts["classifier_dropout"],id2label=dict(enumerate(labels)),label2id={v:i for i,v in enumerate(labels)},local_files_only=True,trust_remote_code=False,use_safetensors=True,output_loading_info=True)
     if model.config.model_type!="bert" or model.config.hidden_size!=128 or model.config.num_hidden_layers!=2 or model.config.num_attention_heads!=2 or model.config.intermediate_size!=512: raise ValueError("Unexpected base architecture")
     if set(info.get("missing_keys",[]))!={"classifier.weight","classifier.bias"} or info.get("mismatched_keys") or any(not k.startswith("cls.") for k in info.get("unexpected_keys",[])): raise ValueError("Pretrained backbone did not load as expected")
+    model.to(device)
     groups=set_trainable(model,opts)
-    initial=weights_hash(model); frozen={n:hashlib.sha256(p.detach().contiguous().numpy().tobytes()).hexdigest() for n,p in model.named_parameters() if not p.requires_grad}
+    initial=weights_hash(model); frozen={n:hashlib.sha256(p.detach().cpu().contiguous().numpy().tobytes()).hexdigest() for n,p in model.named_parameters() if not p.requires_grad}
     def batch(rows):
         x=tokenizer([r[0] for r in rows],padding=True,truncation=True,max_length=opts["sequence_length"],return_tensors="pt")
-        return x,torch.tensor([r[1] for r in rows],dtype=torch.long)
+        return x.to(device),torch.tensor([r[1] for r in rows],dtype=torch.long,device=device)
     def evaluate(rows):
         model.eval(); pred=[]; truth=[]
         with torch.inference_mode():
@@ -70,11 +72,11 @@ def train_pretrained(out,c,dataset,cache,progress=lambda _:None,cancel=lambda:Fa
             best=val["macro_f1"]; selected={k:v.detach().clone() for k,v in model.state_dict().items()}
     model.load_state_dict(selected)
     for n,p in model.named_parameters():
-        if n in frozen and hashlib.sha256(p.detach().contiguous().numpy().tobytes()).hexdigest()!=frozen[n]: raise RuntimeError("Frozen weight changed")
+        if n in frozen and hashlib.sha256(p.detach().cpu().contiguous().numpy().tobytes()).hexdigest()!=frozen[n]: raise RuntimeError("Frozen weight changed")
     trained=weights_hash(model)
     if trained==initial: raise RuntimeError("Training did not change weights")
-    metrics={"task":"classification","labels":labels,"bert":opts,"sequence_length":opts["sequence_length"],"parameter_groups":groups,"frozen_parameters_verified":True,"initialization":"pretrained","base_model":MODEL_ID,"base_revision":REVISION,"base_weight_sha256":WEIGHT_SHA,"license":"Apache-2.0","method":"selective_fine_tune","parameters":sum(p.numel() for p in model.parameters()),"trainable_parameters":sum(p.numel() for p in model.parameters() if p.requires_grad),"initial_hash":initial,"trained_hash":trained,"baseline_validation":baseline,"test":evaluate(d),"history":hist,"seconds":round(time.monotonic()-start,3),"device":"cpu","fixture":"User dataset; held-out score does not prove real-world quality"}
-    model.save_pretrained(out,safe_serialization=True); tokenizer.save_pretrained(out)
+    metrics={"task":"classification","labels":labels,"bert":opts,"sequence_length":opts["sequence_length"],"parameter_groups":groups,"frozen_parameters_verified":True,"initialization":"pretrained","base_model":MODEL_ID,"base_revision":REVISION,"base_weight_sha256":WEIGHT_SHA,"license":"Apache-2.0","method":"selective_fine_tune","parameters":sum(p.numel() for p in model.parameters()),"trainable_parameters":sum(p.numel() for p in model.parameters() if p.requires_grad),"initial_hash":initial,"trained_hash":trained,"baseline_validation":baseline,"test":evaluate(d),"history":hist,"seconds":round(time.monotonic()-start,3),"device":device,"fixture":"User dataset; held-out score does not prove real-world quality"}
+    model.to("cpu"); model.save_pretrained(out,safe_serialization=True); tokenizer.save_pretrained(out)
     (out/"metrics.json").write_text(json.dumps(metrics,indent=2),encoding="utf-8")
     (out/"labels.json").write_text(json.dumps(labels,ensure_ascii=False),encoding="utf-8")
     (out/"provenance.json").write_text(json.dumps({"source":MODEL_ID,"revision":REVISION,"license":"Apache-2.0","source_url":"https://huggingface.co/"+MODEL_ID+"/tree/"+REVISION,"modifications":"New classification head; selected trainable groups updated","trainable_groups":[k for k,v in groups.items() if v["trainable"]],"training_options":opts},indent=2),encoding="utf-8")
