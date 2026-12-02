@@ -37,7 +37,7 @@ export function computePage(root,p,button){
   const box=block(root,"External compute");for(const x of c.providers){
    const row=el("section",null,"provider-row");row.append(el("h3",x.name),el("span",x.state.replaceAll("_"," "),"mono muted"),el("p",x.detail,"muted"));
    const actions=el("div",null,"row");if(x.url)actions.append(link(x.url,"Open provider"));if(x.docs)actions.append(link(x.docs,"Setup documentation"));
-   if(x.mode!=="unavailable"){if(p&&p.config.method!=="pretrained_bert"){actions.append(button("Download training notebook",()=>{location.href="/api/projects/"+p.id+"/notebook?revision="+p.rev}))}else row.append(note(p?"Pretrained notebook export is not supported yet.":"Open an active scratch project to export its notebook."))}
+   if(x.mode!=="unavailable"){if(p&&(!p.config.method||p.config.method==="scratch")){actions.append(button("Download training notebook",()=>{location.href="/api/projects/"+p.id+"/notebook?revision="+p.rev}))}else row.append(note(p?"Notebook export for this model family is not supported yet.":"Open an active scratch project to export its notebook."))}
    row.append(actions);box.append(row)
   }
   box.append(note("Notebook export is a real manual execution path, not an account connection. Results must be downloaded from the provider; automatic result import and remote job control are pending."));

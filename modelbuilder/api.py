@@ -10,7 +10,9 @@ from .compute import capabilities
 from .local_queue import LocalQueue,OwnerLock,QUEUE_LIMIT,PENDING,PENDING_MARKS
 from pydantic import BaseModel, Field
 from typing import Literal
-from .engine import train, predict, validate
+from .engine import train, predict
+from .families import Method,DecoderOptions,family,catalog,canonical_config,preview
+from .corpus import prepare_corpus
 from .datasets import prepare
 import csv, hashlib
 ROOT=Path(__file__).resolve().parent.parent
@@ -57,24 +59,31 @@ async def local_only(request:Request,call_next):
         if int(request.headers.get("content-length","0"))>2_200_000: return JSONResponse({"detail":"Request too large"},status_code=413)
     except ValueError: return JSONResponse({"detail":"Invalid content length"},status_code=400)
     return await call_next(request)
+class Config(BaseModel):
+    width:int=32; heads:int=4; layers:int=1; epochs:int=8
+    method:Method="scratch"
+    decoder:DecoderOptions|None=None
 class Create(BaseModel):
     title:str=Field(min_length=1,max_length=100)
     objective:str=Field(default="",max_length=2000)
-class Config(BaseModel):
-    width:int=32; heads:int=4; layers:int=1; epochs:int=8
-    method:Literal["scratch","pretrained_bert"]="scratch"
+    config:Config=Field(default_factory=Config)
 class Patch(Config):
     expected_revision:int=Field(ge=1)
+    detach_dataset:bool=False
 class Launch(BaseModel):
     expected_revision:int=Field(ge=1)
     request_key:str=Field(min_length=8,max_length=100)
 class Input(BaseModel):
     text:str=Field(min_length=1,max_length=2000)
+    max_new_tokens:int=Field(default=16,ge=1,le=32)
+    temperature:float=Field(default=0.,ge=0,le=2)
+    seed:int=Field(default=42,ge=0,le=2147483647)
 def audit(c,kind,entity,detail):
     c.execute("INSERT INTO audit(kind,entity,detail) VALUES(?,?,?)",(kind,entity,json.dumps(detail)))
 class DatasetUpload(BaseModel):
     expected_revision:int=Field(ge=1)
-    csv_text:str=Field(min_length=1,max_length=1_000_000)
+    csv_text:str|None=Field(default=None,min_length=1,max_length=1_000_000)
+    text_corpus:str|None=Field(default=None,min_length=1,max_length=32768)
 class Restore(BaseModel):
     expected_revision:int=Field(ge=1)
     source_revision:int=Field(ge=1)
@@ -103,16 +112,25 @@ def home():
     return FileResponse(ROOT/"web"/"index.html",headers={"Cache-Control":"no-store"})
 @app.get("/assets/{name}")
 def asset(name:str):
-    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript"}
+    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript","model_views.js":"application/javascript"}
     if name not in types: raise HTTPException(404,"Asset not found")
     return FileResponse(ROOT/"web"/name,media_type=types[name],headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 @app.get("/api/projects")
 def list_projects(status:Literal["active","archived","trashed"]="active"):
     with db() as c: ids=[r[0] for r in c.execute("SELECT id FROM projects WHERE status=? ORDER BY rowid DESC LIMIT 100",(status,))]
     return [project(i) for i in ids]
+@app.get("/api/model-families")
+def model_families():
+    return catalog()
+@app.post("/api/design/preview")
+def design_preview(p:Config):
+    try: return preview(p.model_dump(exclude_none=True))
+    except ValueError as e: raise HTTPException(422,str(e))
 @app.post("/api/projects",status_code=201)
 def create(p:Create):
-    pid=str(uuid.uuid4()); cfg=json.dumps(Config().model_dump())
+    try: spec=canonical_config(p.config.model_dump(exclude_none=True))
+    except ValueError as e: raise HTTPException(422,str(e))
+    pid=str(uuid.uuid4()); cfg=json.dumps(spec)
     with db() as c:
         if not p.title.strip(): raise HTTPException(422,"Project name is required")
         c.execute("INSERT INTO projects(id,title,objective,rev,config) VALUES(?,?,?,?,?)",(pid,p.title.strip(),p.objective,1,cfg))
@@ -121,10 +139,9 @@ def create(p:Create):
     return project(pid)
 @app.put("/api/projects/{pid}/spec")
 def patch(pid:str,p:Patch):
-    cfg=p.model_dump(exclude={"expected_revision"})
+    cfg=p.model_dump(exclude={"expected_revision","detach_dataset"},exclude_none=True)
     try:
-        validate(cfg)
-        if cfg["method"]=="pretrained_bert" and cfg["epochs"]>4: raise ValueError("Pretrained CPU route supports at most four epochs")
+        cfg=canonical_config(cfg)
     except ValueError as e: raise HTTPException(422,str(e))
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
@@ -132,7 +149,10 @@ def patch(pid:str,p:Patch):
         row=c.execute("SELECT config FROM projects WHERE id=? AND rev=?",(pid,p.expected_revision)).fetchone()
         if not row: raise HTTPException(409,"Revision conflict; reload")
         prev=json.loads(row[0])
-        if "dataset_id" in prev: cfg["dataset_id"]=prev["dataset_id"]
+        if "dataset_id" in prev and not p.detach_dataset:
+            if family(prev)["dataset_format"]!=family(cfg)["dataset_format"]:
+                raise HTTPException(409,"Switching task requires detaching the incompatible dataset; its historical version is preserved")
+            cfg["dataset_id"]=prev["dataset_id"]
         cur=c.execute("UPDATE projects SET config=?,rev=rev+1 WHERE id=? AND rev=?",(json.dumps(cfg),pid,p.expected_revision))
         if cur.rowcount!=1: raise HTTPException(409,"Revision conflict; reload")
         c.execute("INSERT INTO revisions VALUES(?,?,?)",(pid,p.expected_revision+1,json.dumps(cfg)))
@@ -157,14 +177,19 @@ def restore(pid:str,p:Restore):
 def get_dataset(pid,did):
     with db() as c: row=c.execute("SELECT digest,metadata FROM datasets WHERE id=? AND project_id=?",(did,pid)).fetchone()
     if not row: raise HTTPException(404,"Dataset not found")
-    return {"id":did,"digest":row["digest"],**json.loads(row["metadata"])}
+    return {"id":did,"digest":row["digest"],"format":"classification",**json.loads(row["metadata"])}
 @app.get("/api/projects/{pid}/dataset")
 def dataset_info(pid:str):
     p=project(pid); did=p["config"].get("dataset_id")
-    return get_dataset(pid,did) if did else {"mode":"synthetic","labels":["billing","shipping","account","technical"],"counts":[400,100,100]}
+    if did: return get_dataset(pid,did)
+    spec=family(p["config"])
+    if spec["requires_dataset"]: return {"mode":"missing","format":spec["dataset_format"],"counts":[0,0,0]}
+    return {"mode":"synthetic","format":"classification","labels":["billing","shipping","account","technical"],"counts":[400,100,100]}
 @app.post("/api/projects/{pid}/dataset",status_code=201)
 def upload_dataset(pid:str,p:DatasetUpload):
-    try: data,raw,digest=prepare(p.csv_text)
+    if (p.csv_text is None)==(p.text_corpus is None): raise HTTPException(422,"Supply exactly one dataset format")
+    fmt="corpus" if p.text_corpus is not None else "classification"
+    try: data,raw,digest=prepare_corpus(p.text_corpus) if fmt=="corpus" else prepare(p.csv_text)
     except (ValueError,csv.Error) as e: raise HTTPException(422,str(e))
     did=str(uuid.uuid4()); folder=DATA/"datasets"; folder.mkdir(exist_ok=True)
     target=folder/(did+".json")
@@ -175,10 +200,14 @@ def upload_dataset(pid:str,p:DatasetUpload):
             row=c.execute("SELECT config FROM projects WHERE id=? AND rev=?",(pid,p.expected_revision)).fetchone()
             if not row: raise HTTPException(409,"Revision conflict; reload")
             if c.execute("SELECT COUNT(*) FROM datasets").fetchone()[0]>=30: raise HTTPException(429,"Local dataset version limit reached")
+            cfg=json.loads(row[0])
+            if family(cfg)["dataset_format"]!=fmt: raise HTTPException(422,"Dataset format does not match this model task")
             target.write_bytes(raw)
-            meta={"mode":"uploaded","labels":data["labels"],"counts":data["counts"],"duplicates_removed":data["duplicates_removed"]}
+            meta={"mode":"uploaded","format":fmt,"counts":data["counts"],"duplicates_removed":data["duplicates_removed"]}
+            if fmt=="classification": meta["labels"]=data["labels"]
+            else: meta["utf8_bytes"]=data["utf8_bytes"]
             c.execute("INSERT INTO datasets VALUES(?,?,?,?)",(did,pid,digest,json.dumps(meta)))
-            cfg=json.loads(row[0]); cfg["dataset_id"]=did
+            cfg["dataset_id"]=did
             c.execute("UPDATE projects SET config=?,rev=rev+1 WHERE id=? AND rev=?",(json.dumps(cfg),pid,p.expected_revision))
             c.execute("INSERT INTO revisions VALUES(?,?,?)",(pid,p.expected_revision+1,json.dumps(cfg)))
             audit(c,"dataset.imported",did,{"revision":p.expected_revision+1,"digest":digest})
@@ -198,7 +227,12 @@ def execute_run(rid,cfg,progress,cancel):
         raw=(DATA/"datasets"/(info["id"]+".json")).read_bytes()
         if hashlib.sha256(raw).hexdigest()!=info["digest"]: raise ValueError("Dataset integrity mismatch")
         dataset=json.loads(raw)
-    if cfg.get("method")=="pretrained_bert":
+    if cfg.get("method")=="scratch_lm":
+        from .language_model import train_lm,generate_lm
+        m=train_lm(DATA/rid,cfg,dataset,progress,cancel)
+        if cancel(): raise InterruptedError("Cancellation requested")
+        generate_lm(DATA/rid,"test input",max_new_tokens=2)
+    elif cfg.get("method")=="pretrained_bert":
         from .pretrained import train_pretrained,predict_pretrained
         m=train_pretrained(DATA/rid,cfg,dataset,DATA/"hf-cache",progress,cancel)
         if cancel(): raise InterruptedError("Cancellation requested")
@@ -226,7 +260,9 @@ def launch(pid:str,p:Launch,request:Request):
                 if c.execute("SELECT COUNT(*) FROM runs").fetchone()[0]>=100: raise HTTPException(429,"Local alpha run cap reached")
                 if c.execute(f"SELECT COUNT(*) FROM runs WHERE state IN ({PENDING_MARKS})",PENDING).fetchone()[0]>=QUEUE_LIMIT: raise HTTPException(429,"Local queue limit reached")
                 rid=str(uuid.uuid4()); cfg=json.loads(pr["config"])
-                if cfg.get("method")=="pretrained_bert" and not cfg.get("dataset_id"): raise HTTPException(422,"Upload a dataset before pretrained adaptation")
+                spec=family(cfg)
+                if spec["requires_dataset"] and not cfg.get("dataset_id"): raise HTTPException(422,"Upload a compatible dataset before training")
+                if not next(x for x in catalog() if x["id"]==cfg.get("method","scratch"))["dependencies_present"]: raise HTTPException(503,"Required optional ML dependencies are missing")
                 c.execute("INSERT INTO runs(id,project_id,rev,state,config,request_key) VALUES(?,?,?,?,?,?)",(rid,pid,pr["rev"],"queued",pr["config"],p.request_key))
                 audit(c,"run.queued",rid,{"revision":pr["rev"]})
         q.dispatch_locked()
@@ -269,8 +305,13 @@ def cancel(rid:str,request:Request):
         return {"requested":state in ("cancelled","cancel_requested"),"state":state}
 @app.post("/api/runs/{rid}/predict")
 def inference(rid:str,p:Input):
-    if run(rid)["state"]!="succeeded": raise HTTPException(409,"No verified model")
-    if run(rid)["config"].get("method")=="pretrained_bert":
+    r=run(rid)
+    if r["state"]!="succeeded": raise HTTPException(409,"No verified model")
+    if r["config"].get("method")=="scratch_lm":
+        from .language_model import generate_lm
+        try: return generate_lm(DATA/rid,p.text,p.max_new_tokens,p.temperature,p.seed)
+        except ValueError as e: raise HTTPException(422,str(e))
+    if r["config"].get("method")=="pretrained_bert":
         from .pretrained import predict_pretrained
         return predict_pretrained(DATA/rid,p.text)
     return predict(DATA/rid,p.text)
@@ -282,7 +323,14 @@ def export(rid:str):
         if not dest.exists():
             temp=out/"release.tmp"
             with zipfile.ZipFile(temp,"w",zipfile.ZIP_DEFLATED) as z:
-                if run(rid)["config"].get("method")=="pretrained_bert":
+                method=run(rid)["config"].get("method")
+                if method=="scratch_lm":
+                    from .language_model import verified_model
+                    _,_,entries=verified_model(out)
+                    for f in (*entries,"manifest.json"): z.write(out/f,f)
+                    z.write(ROOT/"requirements-pretrained.txt","requirements-ml.txt")
+                    z.writestr("README.txt","Tensoraft scratch causal decoder. Install torch and requirements-ml.txt. Load GPT2LMHeadModel.from_pretrained('.', local_files_only=True, use_safetensors=True) and tokenizers.Tokenizer.from_file('tokenizer.json'). Special tokens: PAD=0, BOS=1, EOS=2. Context length and activation are defined in config.json. Encode with add_special_tokens=False. See recipe.json and metrics.json. This is a small text completion model, not an instruction-tuned assistant. No raw training corpus included.")
+                elif method=="pretrained_bert":
                     from .pretrained import predict_pretrained
                     predict_pretrained(out,"test input")
                     manifest=json.loads((out/"manifest.json").read_text(encoding="utf-8"))

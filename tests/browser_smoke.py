@@ -61,8 +61,15 @@ with tempfile.TemporaryDirectory(prefix="tensoraft-browser-") as temp:
         wait("document.body.innerText.includes('External compute') && document.body.innerText.includes('Google Colab')")
         click("Settings")
         wait("document.body.innerText.includes('Privacy and data') && document.body.innerText.includes('Appearance')")
+        click("+ New model")
+        wait("document.body.innerText.includes('Design a model')")
+        eval_js("(function(){let x=[...document.querySelectorAll('label')].find(e=>e.firstElementChild?.textContent==='Name').querySelector('input');x.value='Browser preview only';x.dispatchEvent(new Event('input',{bubbles:true}));let s=[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>o.value==='scratch_lm'));s.value='scratch_lm';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()")
+        wait("document.body.innerText.includes('Decoder and training settings')")
+        click("Review build plan")
+        wait("document.body.innerText.includes('Design review') && document.body.innerText.includes('Create reviewed model')")
+        assert eval_js("document.body.innerText.includes('Maximum parameters')")
         assert not errors, errors
-        print("PASS: live browser project library, project settings, trash confirmation cancel, experiment queue controls, compute page, workspace settings; no captured uncaught JS errors.")
+        print("PASS: live browser project library, project settings, trash confirmation cancel, experiment queue controls, compute page, workspace settings, decoder design review; no captured uncaught JS errors.")
     finally:
         if ws: ws.close()
         process.terminate()
