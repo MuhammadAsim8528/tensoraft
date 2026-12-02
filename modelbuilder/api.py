@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from .project_lifecycle import migrate,require_active,router as project_router
 from .notebooks import build_notebook
 from .compute import capabilities
+from .local_queue import LocalQueue,OwnerLock,QUEUE_LIMIT,PENDING,PENDING_MARKS
 from pydantic import BaseModel, Field
 from typing import Literal
 from .engine import train, predict, validate
@@ -15,7 +16,7 @@ import csv, hashlib
 ROOT=Path(__file__).resolve().parent.parent
 DATA=ROOT/"local-data"; DATA.mkdir(exist_ok=True)
 DB=DATA/"state.db"
-LOCK=threading.Lock(); ACTIVE={"id":None}; STOP=threading.Event(); STARTED=time.monotonic()
+LOCK=threading.Lock(); STARTED=time.monotonic()
 @contextmanager
 def db():
     con=sqlite3.connect(DB,timeout=10); con.row_factory=sqlite3.Row
@@ -28,10 +29,23 @@ def init():
         migrate(c)
         c.execute("CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY, project_id TEXT NOT NULL, digest TEXT NOT NULL, metadata TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, entity TEXT NOT NULL, detail TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
-        c.execute("UPDATE runs SET state='interrupted' WHERE state IN ('running','queued','cancel_requested')")
 @asynccontextmanager
 async def lifespan(app):
-    init(); yield
+    owner=OwnerLock(DB)
+    try:
+        init()
+        q=LocalQueue(db,audit,execute_run,LOCK)
+    except BaseException:
+        owner.close()
+        raise
+    app.state.owner=owner
+    app.state.queue=q
+    try:
+        yield
+    finally:
+        if not q.close():
+            raise RuntimeError("Worker did not stop; database lock retained until process exit")
+        owner.close()
 app=FastAPI(title="Tensoraft local alpha",lifespan=lifespan,docs_url=None,redoc_url=None)
 @app.middleware("http")
 async def local_only(request:Request,call_next):
@@ -65,26 +79,25 @@ class Restore(BaseModel):
     expected_revision:int=Field(ge=1)
     source_revision:int=Field(ge=1)
 @app.get("/api/health")
-def health():
+def health(request:Request):
     with db() as c:
         counts={r[0]:r[1] for r in c.execute("SELECT state,COUNT(*) FROM runs GROUP BY state")}
         events=[dict(r) for r in c.execute("SELECT seq,kind,entity,recorded_at FROM audit ORDER BY seq DESC LIMIT 20")]
-    return {"mode":"local alpha","database":"reachable","uptime_seconds":round(time.monotonic()-STARTED),"active_run":ACTIVE["id"],"run_counts":counts,"recent_events":events}
+    return {"mode":"local alpha","database":"reachable","uptime_seconds":round(time.monotonic()-STARTED),"active_run":request.app.state.queue.active,"queue_limit":QUEUE_LIMIT,"queue_available":not request.app.state.queue.closed,"run_counts":counts,"recent_events":events}
 def project(pid):
     with db() as c: row=c.execute("SELECT * FROM projects WHERE id=?",(pid,)).fetchone()
     if not row: raise HTTPException(404,"Project not found")
     d=dict(row); d["config"]=json.loads(d["config"]); return d
 def run(rid):
-    with db() as c: row=c.execute("SELECT * FROM runs WHERE id=?",(rid,)).fetchone()
+    with db() as c:
+        row=c.execute("SELECT * FROM runs WHERE id=?",(rid,)).fetchone()
+        position=c.execute("SELECT COUNT(*) FROM runs WHERE state='queued' AND rowid<=(SELECT rowid FROM runs WHERE id=?)",(rid,)).fetchone()[0] if row and row["state"]=="queued" else None
     if not row: raise HTTPException(404,"Run not found")
     d=dict(row)
     for k in ("config","progress","metrics"):
         d[k]=json.loads(d[k]) if d[k] else None
+    d["queue_position"]=position
     return d
-def update(rid,**fields):
-    with db() as c:
-        c.execute("UPDATE runs SET "+",".join(k+"=?" for k in fields)+" WHERE id=?",(*fields.values(),rid))
-        if "state" in fields: audit(c,"run."+fields["state"],rid,{})
 @app.get("/")
 def home():
     return FileResponse(ROOT/"web"/"index.html",headers={"Cache-Control":"no-store"})
@@ -175,58 +188,85 @@ def upload_dataset(pid:str,p:DatasetUpload):
 @app.get("/api/projects/{pid}/runs")
 def runs(pid:str):
     project(pid)
-    with db() as c: ids=[r[0] for r in c.execute("SELECT id FROM runs WHERE project_id=? ORDER BY rowid DESC LIMIT 50",(pid,))]
+    with db() as c: ids=[r[0] for r in c.execute("SELECT id FROM runs WHERE project_id=? ORDER BY rowid DESC LIMIT 100",(pid,))]
     return [run(i) for i in ids]
-def worker(rid,cfg):
-    try:
-        update(rid,state="running")
-        dataset=None
-        if cfg.get("dataset_id"):
-            info=get_dataset(run(rid)["project_id"],cfg["dataset_id"])
-            raw=(DATA/"datasets"/(info["id"]+".json")).read_bytes()
-            if hashlib.sha256(raw).hexdigest()!=info["digest"]: raise ValueError("Dataset integrity mismatch")
-            dataset=json.loads(raw)
-        progress=lambda item:update(rid,progress=json.dumps(item))
-        if cfg.get("method")=="pretrained_bert":
-            from .pretrained import train_pretrained,predict_pretrained
-            m=train_pretrained(DATA/rid,cfg,dataset,DATA/"hf-cache",progress,STOP.is_set)
-            predict_pretrained(DATA/rid,"test input")
-        else:
-            m=train(DATA/rid,cfg,progress,STOP.is_set,dataset)
-            predict(DATA/rid,"test input")
-        update(rid,state="succeeded",metrics=json.dumps(m))
-    except InterruptedError: update(rid,state="cancelled")
-    except Exception as e: update(rid,state="failed",error=type(e).__name__+": "+str(e)[:250])
-    finally:
-        with LOCK: ACTIVE["id"]=None
+def execute_run(rid,cfg,progress,cancel):
+    if cancel(): raise InterruptedError("Cancellation requested")
+    dataset=None
+    if cfg.get("dataset_id"):
+        info=get_dataset(run(rid)["project_id"],cfg["dataset_id"])
+        raw=(DATA/"datasets"/(info["id"]+".json")).read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=info["digest"]: raise ValueError("Dataset integrity mismatch")
+        dataset=json.loads(raw)
+    if cfg.get("method")=="pretrained_bert":
+        from .pretrained import train_pretrained,predict_pretrained
+        m=train_pretrained(DATA/rid,cfg,dataset,DATA/"hf-cache",progress,cancel)
+        if cancel(): raise InterruptedError("Cancellation requested")
+        predict_pretrained(DATA/rid,"test input")
+    else:
+        m=train(DATA/rid,cfg,progress,cancel,dataset)
+        if cancel(): raise InterruptedError("Cancellation requested")
+        predict(DATA/rid,"test input")
+    return m
 @app.post("/api/projects/{pid}/runs",status_code=202)
-def launch(pid:str,p:Launch):
+def launch(pid:str,p:Launch,request:Request):
+    q=request.app.state.queue
     with LOCK:
         with db() as c:
+            c.execute("BEGIN IMMEDIATE")
             prior=c.execute("SELECT id,project_id,rev FROM runs WHERE request_key=?",(p.request_key,)).fetchone()
             if prior:
                 if prior["project_id"]!=pid or prior["rev"]!=p.expected_revision: raise HTTPException(409,"Idempotency conflict")
-                return run(prior["id"])
-            if ACTIVE["id"]: raise HTTPException(429,"One local run at a time")
+                rid=prior["id"]
+            else:
+                if q.closed: raise HTTPException(503,"Local queue unavailable; restart and reconcile")
+                require_active(c,pid)
+                pr=c.execute("SELECT * FROM projects WHERE id=?",(pid,)).fetchone()
+                if pr["rev"]!=p.expected_revision: raise HTTPException(409,"Revision conflict")
+                if c.execute("SELECT COUNT(*) FROM runs").fetchone()[0]>=100: raise HTTPException(429,"Local alpha run cap reached")
+                if c.execute(f"SELECT COUNT(*) FROM runs WHERE state IN ({PENDING_MARKS})",PENDING).fetchone()[0]>=QUEUE_LIMIT: raise HTTPException(429,"Local queue limit reached")
+                rid=str(uuid.uuid4()); cfg=json.loads(pr["config"])
+                if cfg.get("method")=="pretrained_bert" and not cfg.get("dataset_id"): raise HTTPException(422,"Upload a dataset before pretrained adaptation")
+                c.execute("INSERT INTO runs(id,project_id,rev,state,config,request_key) VALUES(?,?,?,?,?,?)",(rid,pid,pr["rev"],"queued",pr["config"],p.request_key))
+                audit(c,"run.queued",rid,{"revision":pr["rev"]})
+        q.dispatch_locked()
+        return run(rid)
+@app.post("/api/runs/{rid}/resume",status_code=202)
+def resume(rid:str,request:Request):
+    q=request.app.state.queue
+    with LOCK:
+        if q.closed: raise HTTPException(503,"Local queue unavailable")
+        with db() as c:
             c.execute("BEGIN IMMEDIATE")
-            require_active(c,pid)
-            pr=c.execute("SELECT * FROM projects WHERE id=?",(pid,)).fetchone()
-            if not pr: raise HTTPException(404,"Project not found")
-            if pr["rev"]!=p.expected_revision: raise HTTPException(409,"Revision conflict")
-            if c.execute("SELECT COUNT(*) FROM runs").fetchone()[0]>=100: raise HTTPException(429,"Local alpha run cap reached")
-            rid=str(uuid.uuid4()); cfg=json.loads(pr["config"])
-            if cfg.get("method")=="pretrained_bert" and not cfg.get("dataset_id"): raise HTTPException(422,"Upload a dataset before pretrained adaptation")
-            c.execute("INSERT INTO runs(id,project_id,rev,state,config,request_key) VALUES(?,?,?,?,?,?)",(rid,pid,pr["rev"],"queued",pr["config"],p.request_key))
-            audit(c,"run.queued",rid,{"revision":pr["rev"]})
-        STOP.clear(); ACTIVE["id"]=rid
-        threading.Thread(target=worker,args=(rid,cfg),daemon=True).start()
+            row=c.execute("SELECT project_id,state FROM runs WHERE id=?",(rid,)).fetchone()
+            if not row: raise HTTPException(404,"Run not found")
+            require_active(c,row["project_id"])
+            if row["state"]!="held": raise HTTPException(409,"Only held runs can resume")
+            c.execute("UPDATE runs SET state='queued',error=NULL WHERE id=?",(rid,))
+            audit(c,"run.queued",rid,{"reason":"user_resumed"})
+        q.dispatch_locked()
         return run(rid)
 @app.post("/api/runs/{rid}/cancel")
-def cancel(rid:str):
-    r=run(rid)
+def cancel(rid:str,request:Request):
+    q=request.app.state.queue
     with LOCK:
-        if ACTIVE["id"]==rid and r["state"] in ("running","queued","cancel_requested"): STOP.set()
-    return {"requested":STOP.is_set() and ACTIVE["id"]==rid,"state":run(rid)["state"]}
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT state FROM runs WHERE id=?",(rid,)).fetchone()
+            if not row: raise HTTPException(404,"Run not found")
+            state=row["state"]
+            if state in ("queued","held"):
+                state="cancelled"
+                c.execute("UPDATE runs SET state=?,error=NULL WHERE id=?",(state,rid))
+                audit(c,"run.cancelled",rid,{"reason":"before_execution"})
+            elif state in ("running","cancel_requested"):
+                if q.active!=rid or q.cancel_event is None: raise HTTPException(409,"Worker not available; restart to reconcile")
+                if state=="running":
+                    state="cancel_requested"
+                    c.execute("UPDATE runs SET state=? WHERE id=?",(state,rid))
+                    audit(c,"run.cancel_requested",rid,{})
+        if state=="cancel_requested": q.cancel_event.set()
+        return {"requested":state in ("cancelled","cancel_requested"),"state":state}
 @app.post("/api/runs/{rid}/predict")
 def inference(rid:str,p:Input):
     if run(rid)["state"]!="succeeded": raise HTTPException(409,"No verified model")

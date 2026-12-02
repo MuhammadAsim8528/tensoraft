@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
+from .local_queue import PENDING,PENDING_MARKS
 
 class Metadata(BaseModel):
     title:str=Field(min_length=1,max_length=100)
@@ -49,7 +50,7 @@ def router(db,audit,project,lock):
                 target={"archive":"archived","trash":"trashed","restore":"active"}[p.action]
                 allowed={"archive":{"active"},"trash":{"active","archived"},"restore":{"archived","trashed"}}
                 if row["status"] not in allowed[p.action]: raise HTTPException(409,"Invalid project transition")
-                if c.execute("SELECT 1 FROM runs WHERE project_id=? AND state IN ('queued','running','cancel_requested') LIMIT 1",(pid,)).fetchone(): raise HTTPException(409,"Cancel or finish active training before moving the project")
+                if c.execute(f"SELECT 1 FROM runs WHERE project_id=? AND state IN ({PENDING_MARKS}) LIMIT 1",(pid,*PENDING)).fetchone(): raise HTTPException(409,"Cancel or finish pending training before moving the project")
                 c.execute("UPDATE projects SET status=?,metadata_revision=metadata_revision+1 WHERE id=?",(target,pid))
                 audit(c,"project."+p.action,pid,{"status":target})
         return project(pid)

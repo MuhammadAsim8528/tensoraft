@@ -55,12 +55,14 @@ with tempfile.TemporaryDirectory(prefix="tensoraft-browser-") as temp:
         wait("document.querySelector('dialog[open]') !== null")
         click("Cancel")
         wait("document.querySelector('dialog[open]') === null")
+        click("04  Experiments")
+        wait("document.body.innerText.includes('One local CPU worker') && document.body.innerText.includes('Train on CPU')")
         click("07  Compute")
         wait("document.body.innerText.includes('External compute') && document.body.innerText.includes('Google Colab')")
         click("Settings")
         wait("document.body.innerText.includes('Privacy and data') && document.body.innerText.includes('Appearance')")
         assert not errors, errors
-        print("PASS: live browser project library, project settings, trash confirmation cancel, compute page, workspace settings; no captured uncaught JS errors.")
+        print("PASS: live browser project library, project settings, trash confirmation cancel, experiment queue controls, compute page, workspace settings; no captured uncaught JS errors.")
     finally:
         if ws: ws.close()
         process.terminate()
