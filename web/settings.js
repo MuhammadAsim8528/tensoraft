@@ -1,7 +1,10 @@
+import {colabPanel} from "./colab.js";
+import {kagglePanel} from "./kaggle.js";
+import {experienceSettings} from "./preferences.js";
 import {integrationSettings} from "./integration_settings.js";
 import {api,el,field,props,block,note,table} from "./ui.js";
 export function applyTheme(mode){
-  if(!["light","dark","system"].includes(mode))mode="system";
+  if(!["signature","light","dark","system"].includes(mode))mode="signature";
   localStorage.setItem("tensoraft.theme",mode);
   document.documentElement.dataset.theme=mode==="system"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):mode;
 }
@@ -29,7 +32,7 @@ export function library(root,button,open,onChanged){
  async function load(){let id=++generation;result.replaceChildren(el("p","Loading…","muted"));try{let items=await api("/projects?status="+status.value);if(id!==generation)return;rows=items;draw()}catch(e){if(id===generation)result.replaceChildren(el("p",e.message,"error"))}}
  status.addEventListener("change",load);search.addEventListener("input",draw);load()
 }
-export function computePage(root,p,button,families=[]){
+export function computePage(root,p,button,families=[],onImported){
  const b=block(root,"Execution environment");b.append(el("p","Reading local hardware…","muted"));
  api("/compute").then(c=>{
   let l=c.local;b.replaceChildren(el("h2","Execution environment"),props([["Operating system",l.system],["Python",l.python],["PyTorch",l.torch],["Local execution",l.execution],["CUDA detected",l.cuda_detected?"Yes":"No"],["Free disk",(l.disk_free_bytes/1073741824).toFixed(1)+" GiB"],["Pretrained libraries",l.pretrained_dependencies?"Installed":"Missing"]]));
@@ -47,12 +50,29 @@ export function computePage(root,p,button,families=[]){
    }
    row.append(actions);box.append(row)
   }
-  box.append(note("All three supported model families can export their reviewed training source as a notebook. CPU execution is verified; CUDA execution must be verified on a GPU runtime. This is a manual execution path, not an account connection. Automatic result import and remote job control are pending."));
+  box.append(note("All three supported model families can export their reviewed training source as a notebook. CPU execution is verified; CUDA execution must be verified on a GPU runtime. This is a manual execution path, not an account connection. Return a downloaded result ZIP using the import panel below. Remote job control and automatic sync remain pending."));
+  colabPanel(root,button);
+  kagglePanel(root,p,button);
+  if(p&&family?.notebook&&(!family.requires_dataset||p.config.dataset_id)&&onImported){
+   const section=block(root,"Return trained model"),file=el("input"),feedback=el("p","","muted");
+   file.type="file";file.accept=".zip,application/zip";file.setAttribute("aria-label","Notebook result ZIP");
+   section.append(note("Select the result ZIP from the exported notebook for this exact revision and dataset. The local service does not execute uploaded source. It rebuilds the model, checks weights, and recomputes validation/test metrics. Reported training is not attested."),props([["Project revision",p.rev],["Maximum ZIP","24 MB"]]),file);
+   const go=button("Verify and import result",async()=>{
+    const selected=file.files[0];if(!selected||selected.size>24000000||!selected.size)throw Error("Select a nonempty ZIP under 24 MB");
+    go.disabled=true;file.disabled=true;feedback.textContent="Validating weights and evaluating on local data…";
+    try{
+     const response=await fetch("/api/projects/"+p.id+"/results/import?revision="+p.rev,{method:"POST",headers:{"Content-Type":"application/zip"},body:selected,cache:"no-store"});
+     const result=await response.json();if(!response.ok)throw Error(typeof result.detail==="string"?result.detail:"Import rejected");
+     feedback.textContent="Imported and locally evaluated.";await onImported(p,result)
+    }catch(e){feedback.textContent=e.message;feedback.className="error"}finally{go.disabled=false;file.disabled=false}
+   },"primary");section.append(go,feedback);
+  }
  }).catch(e=>b.replaceChildren(el("p",e.message,"error")))
 }
 export function settings(root,button){
- const app=block(root,"Appearance");const theme=field(app,"Theme","select",localStorage.getItem("tensoraft.theme")||"system",[["system","System"],["light","Light"],["dark","Dark"]]);theme.onchange=()=>applyTheme(theme.value);app.append(note("This preference is stored in your browser."));
+ const app=block(root,"Appearance");const theme=field(app,"Theme","select",localStorage.getItem("tensoraft.theme")||"signature",[["signature","Signature"],["light","Light"],["dark","Full Dark"],["system","System"]]);theme.onchange=()=>applyTheme(theme.value);app.append(note("This preference is stored in your browser."));
  const privacy=block(root,"Privacy and data");privacy.append(props([["Access","Loopback only"],["Accounts","Single-user local alpha"],["Training data","Stored locally"],["Export","No raw rows included by default"],["Cloud credentials","See integration settings"]]),note("Do not expose this service publicly. Multi-tenant authentication, remote credential storage and permanent data purge are not implemented."));
+ experienceSettings(root);
  integrationSettings(root,button);
  computePage(root,null,button);
 }

@@ -31,3 +31,21 @@ body{height:100dvh;display:flex;flex-direction:column;overflow:hidden}
 .shell.narrow .rail{left:0}.shell.narrow .inspector{right:0}
 @media(max-width:600px){.top{padding:0 8px;gap:5px}.brand{font-size:18px;gap:5px}.brand img{width:23px;height:23px}.crumb,#connection{display:none}.topright{gap:3px}.heading{flex-wrap:wrap}.canvas{padding:12px}.intro{margin:12px 0}.intro h2{font-size:19px}.grid{grid-template-columns:1fr}.status span:first-child{display:none}}
 .studio-history{display:grid;gap:14px;margin:20px 0}.studio-message{border-bottom:1px solid var(--line,#31413c);padding:12px 0}.studio-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;margin:8px 0}.studio-message strong{font-size:13px}
+
+/* Signature appearance: keep the existing mark and engineering layout. */
+:root{--accent:#236544;--onaccent:#fff;--ok:#236544}
+:root[data-theme=signature]{color-scheme:dark;--bg:#101918;--paper:#14211f;--sub:#1c2b28;--line:#30413b;--ink:#e7eee9;--muted:#a3b6ad;--accent:#89dfa0;--onaccent:#102119;--bad:#ffad9d;--ok:#89dfa0}
+:root[data-theme=dark]{--bg:#111312;--paper:#191c1a;--sub:#242925;--line:#353c37;--ink:#e9eeea;--muted:#a6b0a8;--accent:#89dfa0;--onaccent:#102119;--ok:#89dfa0}
+:root[data-theme=signature] .welcome-hero{background:linear-gradient(165deg,#20332c,#14211f 70%);border:1px solid var(--line)}
+.welcome-hero{padding:44px 24px 38px;text-align:center;border-radius:12px;margin-bottom:20px;background:var(--paper);border:1px solid var(--line)}
+.welcome-hero .eyebrow{color:var(--accent);margin-bottom:14px}
+.welcome-hero h1{font-size:clamp(22px,3vw,36px);line-height:1.2;letter-spacing:-1px;margin-bottom:10px}
+.welcome-actions{justify-content:center;margin:12px 0 24px}
+.mode-options,.recent-projects{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.mode-choice,.recent-project{display:flex;flex-direction:column;gap:6px;align-items:flex-start;text-align:left;padding:14px;min-width:0;border-radius:8px}
+.mode-choice[aria-pressed=true]{border-color:var(--accent);background:var(--sub)}
+.mode-choice span,.recent-project span{font-size:12px;font-weight:400;overflow-wrap:anywhere}
+.studio-history{max-height:54vh;overflow:auto}
+#canvas .studio-history:empty{display:none}
+.row input[type=checkbox]{width:16px;height:16px;min-height:0;flex:none;accent-color:var(--accent)}
+@media(max-width:1150px){.mode-options,.recent-projects{grid-template-columns:1fr}}

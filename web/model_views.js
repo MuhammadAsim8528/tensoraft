@@ -94,10 +94,10 @@ export function configDiff(before,after,prefix=""){
 }
 export function metricsFor(m){
  if(!m)return [];
- const base=[["Initialization",m.initialization],["Parameters",m.parameters?.toLocaleString()??"—"],...(m.trainable_parameters!=null?[["Trainable parameters",m.trainable_parameters.toLocaleString()]]:[])];
+ const base=[["Initialization",m.initialization],["Parameters",m.parameters?.toLocaleString()??"—"],...(m.trainable_parameters!=null?[[m.provenance_trust?"Configured trainable parameters":"Trainable parameters",m.trainable_parameters.toLocaleString()]]:[])];
  if(m.task==="causal_lm")base.push(["Vocabulary",m.vocab_size],["Context",m.context_length],["Test perplexity",m.test.perplexity.toFixed(3)],["Test loss",m.test.loss.toFixed(4)],["Held-out target tokens",m.test.count],["Activation",m.decoder?.activation??"—"],["Feed-forward multiplier",m.decoder?.ffn_multiplier??"—"],["Training seed",m.decoder?.seed??"—"]);
  else base.push(["Test accuracy",(m.test.accuracy*100).toFixed(1)+"%"],["Macro F1",m.test.macro_f1.toFixed(3)],["Test examples",m.test.count],...(m.sequence_length?[["Sequence length",m.sequence_length]]:[]));
- return [...base,["Training seconds",m.seconds]]
+ return [...base,...(m.provenance_trust?[["Origin","Imported notebook"],["Trust","User-reported training"],["Evaluation","Recomputed locally"],["Reported runtime",m.reported_device],["Verification seconds",m.seconds]]:[["Training seconds",m.seconds]])]
 }
 export function evaluationDetails(parent,m){
  if(m.parameter_groups){const section=block(parent,"Parameter groups");section.append(table(["Group","Parameters","Policy"],Object.entries(m.parameter_groups).map(([k,v])=>[k,v.parameters.toLocaleString(),v.trainable?"Trainable":"Frozen"])));if(m.frozen_parameters_verified)section.append(note(Object.values(m.parameter_groups).some(v=>!v.trainable)?"Frozen parameter hashes verified unchanged.":"All parameter groups were trainable."))}
@@ -124,7 +124,7 @@ export function datasetView(r,p,family,button,onSaved){
 }
 export function playground(r,runs,selected,button,release=false){
  const b=block(r,release?"Export model":"Model inference");
- const choose=field(b,"Run","select",selected?.state==="succeeded"?selected.id:runs[0].id,runs.map(x=>[x.id,x.id.slice(0,8)+" · rev "+x.rev+" · "+(methodOf(x.config)==="scratch_lm"?"Text generation":"Classification")]));
+ const choose=field(b,"Run","select",selected?.state==="succeeded"?selected.id:runs[0].id,runs.map(x=>[x.id,x.id.slice(0,8)+" · rev "+x.rev+" · "+(methodOf(x.config)==="scratch_lm"?"Text generation":"Classification")+(x.metrics?.provenance_trust?" · Imported":"")]));
  if(release){b.append(note("The archive contains actual weights, tokenizer or vocabulary, recipe, evaluation and checksums. Raw training data is not included. Small models can still memorize their data."),button("Download model",()=>{location.href="/api/runs/"+choose.value+"/export"},"primary"));return}
  let form=el("div",null,"stack"),result=block(r,"Output");b.append(form);
  let version=0;

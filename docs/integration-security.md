@@ -25,3 +25,11 @@ Do not expose the local SQLite service to the internet. Required work: authentic
 ## Verification
 
 Unit tests mock Google/provider network calls and the credential vault; run them with `python -m pytest tests/test_integrations.py -q`. Actual Google account consent and live provider checks remain pending. Do not interpret a passing mock test as a live connection.
+
+## Current integrated branch
+
+- The advisory Studio uses fixed HTTPS provider endpoints with explicit consent, bounded output, per-call rate limits and no execution of model output. Live keys/inference are not verified. Threads are in browser memory, not shared or durable.
+- Colab has separate read-only OAuth consent and server-side runtime listing with proxy credentials stripped. Runtime creation, Jupyter execution and automatic result synchronization are not implemented. The new scope is documented at https://developers.google.com/colab/api/reference/rest/v1beta/runtimespecs/list.
+- Kaggle pilot uses the official CLI (https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md) with an explicit execution approval, private notebook, no internet or uploaded dataset, persistent job ledger and idempotency. It is limited to the synthetic classifier; real CLI credentials, accelerator eligibility and live status parsing remain unverified. Unknown submissions require review rather than automatic retry. Manual result ZIP import validates and recomputes scores.
+- MoLab remains a manual marimo notebook workflow; direct execution API has not been verified.
+- AWS staging is live; see cloud/README.md. The local app remains a single-user service. Do not expose it publicly.

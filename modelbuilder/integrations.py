@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlencode
 import httpx
 import keyring
@@ -32,8 +33,8 @@ PROVIDERS = {
     "mistral": ("Mistral", "MISTRAL_API_KEY"),
     "xai": ("xAI", "XAI_API_KEY"),
 }
-LOCAL_ORIGINS = {"http://127.0.0.1:8765", "http://localhost:8765"}
-REDIRECT = "http://127.0.0.1:8765/api/integrations/google/callback"
+from .local_config import LOCAL_ORIGINS, HOST, BASE_URL
+REDIRECT = BASE_URL + "/api/integrations/google/callback"
 LOCK = threading.Lock()
 PENDING = {}
 SESSIONS = {}
@@ -133,7 +134,7 @@ def remove_key(provider: str, request: Request):
     return {"state": "environment_unverified" if os.getenv(PROVIDERS[provider][1]) else "not_configured"}
 
 @router.get("/google/start")
-def google_start(request: Request):
+def google_start(request: Request, mode: Literal["identity","colab"]="identity"):
     try:
         cfg = google_config()
     except Exception:
@@ -141,17 +142,17 @@ def google_start(request: Request):
     if not cfg:
         raise HTTPException(503, "Google OAuth client not configured")
     # Use a single loopback hostname so the state cookie reaches the callback.
-    if request.headers.get("host") != "127.0.0.1:8765":
-        return RedirectResponse("http://127.0.0.1:8765/api/integrations/google/start", status_code=303)
+    if request.headers.get("host") != HOST:
+        return RedirectResponse(BASE_URL + "/api/integrations/google/start?mode=" + mode, status_code=303)
     state, nonce, verifier = (secrets.token_urlsafe(48) for _ in range(3))
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     with LOCK:
         purge()
         if len(PENDING) >= 64:
             raise HTTPException(429, "Too many pending sign-ins")
-        PENDING[state] = {"nonce": nonce, "verifier": verifier, "expires": time.monotonic() + 600}
+        PENDING[state] = {"nonce": nonce, "verifier": verifier, "mode": mode, "expires": time.monotonic() + 600}
     query = urlencode({"client_id": cfg[0], "redirect_uri": REDIRECT, "response_type": "code",
-                       "scope": "openid email profile", "state": state, "nonce": nonce,
+                       "scope": "openid email profile" + (" https://www.googleapis.com/auth/colaboratory.readonly" if mode=="colab" else ""), "state": state, "nonce": nonce,
                        "code_challenge": challenge, "code_challenge_method": "S256", "prompt": "select_account"})
     response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + query, status_code=303)
     response.set_cookie(STATE_COOKIE, state, max_age=600, httponly=True, samesite="lax", path="/api/integrations/google")
@@ -174,7 +175,8 @@ def google_callback(request: Request, state: str = "", code: str = "", error: st
                 "client_id": client, "client_secret": secret, "code": code,
                 "code_verifier": attempt["verifier"], "grant_type": "authorization_code", "redirect_uri": REDIRECT})
             token.raise_for_status()
-        claims = id_token.verify_oauth2_token(token.json()["id_token"], GoogleRequest(), client)
+        token_data = token.json()
+        claims = id_token.verify_oauth2_token(token_data["id_token"], GoogleRequest(), client)
         if not secrets.compare_digest(str(claims.get("nonce", "")), attempt["nonce"]) or claims.get("email_verified") is not True:
             raise ValueError("Invalid identity")
         person = {"sub": claims["sub"], "email": claims["email"], "name": claims.get("name", "")}
@@ -187,6 +189,12 @@ def google_callback(request: Request, state: str = "", code: str = "", error: st
             raise HTTPException(429, "Too many local sessions")
         SESSIONS.pop(request.cookies.get(SESSION_COOKIE, ""), None)
         SESSIONS[sid] = {"identity": person, "expires": time.monotonic() + 28800}
+        if attempt.get("mode")=="colab" and "https://www.googleapis.com/auth/colaboratory.readonly" in str(token_data.get("scope","")).split() and isinstance(token_data.get("access_token"),str):
+            try:
+                expires=min(3600,max(0,int(token_data.get("expires_in",0))))
+            except (ValueError,TypeError):
+                expires=0
+            if expires:SESSIONS[sid]["colab"]={"token":token_data["access_token"],"expires":time.monotonic()+expires}
     response = RedirectResponse("/", status_code=303)
     response.delete_cookie(STATE_COOKIE, path="/api/integrations/google")
     response.set_cookie(SESSION_COOKIE, sid, max_age=28800, httponly=True, samesite="lax", path="/")

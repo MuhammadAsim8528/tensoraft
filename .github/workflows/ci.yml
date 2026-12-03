@@ -14,6 +14,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: python -m pip install safetensors fastapi uvicorn pytest httpx
+      - run: python -m pip install safetensors fastapi uvicorn pytest httpx keyring google-auth requests boto3
       - run: python -m pip install -r requirements-pretrained.txt
       - run: python -m pytest -q

@@ -1,5 +1,6 @@
 """Loopback-only alpha. SQLite is a local development adapter, not production multi-tenancy."""
-import json, sqlite3, threading, uuid, zipfile, time
+import json, sqlite3, threading, uuid, zipfile, time, tempfile, shutil, re
+from starlette.concurrency import run_in_threadpool
 from contextlib import contextmanager, asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
@@ -9,6 +10,8 @@ from .notebooks import build_notebook
 from .compute import capabilities
 from .integrations import router as integrations_router
 from .assistant import router as assistant_router
+from .colab import router as colab_router
+from .local_config import LOCAL_HOSTS, LOCAL_ORIGINS
 from .local_queue import LocalQueue,OwnerLock,QUEUE_LIMIT,PENDING,PENDING_MARKS
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -16,11 +19,12 @@ from .engine import train, predict
 from .families import Method,DecoderOptions,family,catalog,canonical_config,preserve_options,preview
 from .corpus import prepare_corpus
 from .datasets import prepare
+from .result_import import MAX_ARCHIVE,reevaluate
 import csv, hashlib
 ROOT=Path(__file__).resolve().parent.parent
 DATA=ROOT/"local-data"; DATA.mkdir(exist_ok=True)
 DB=DATA/"state.db"
-LOCK=threading.Lock(); STARTED=time.monotonic()
+LOCK=threading.Lock(); IMPORT_LOCK=threading.Lock(); STARTED=time.monotonic()
 @contextmanager
 def db():
     con=sqlite3.connect(DB,timeout=10); con.row_factory=sqlite3.Row
@@ -53,14 +57,18 @@ async def lifespan(app):
 app=FastAPI(title="Tensoraft local alpha",lifespan=lifespan,docs_url=None,redoc_url=None)
 app.include_router(integrations_router)
 app.include_router(assistant_router)
+app.include_router(colab_router)
 @app.middleware("http")
 async def local_only(request:Request,call_next):
     host=request.headers.get("host","")
     origin=request.headers.get("origin")
-    if host not in ("127.0.0.1:8765","localhost:8765","testserver") or (origin and origin not in ("http://127.0.0.1:8765","http://localhost:8765")):
+    if host not in LOCAL_HOSTS or (origin and origin not in LOCAL_ORIGINS):
         return JSONResponse({"detail":"Local origin only"},status_code=403)
     try:
-        if int(request.headers.get("content-length","0"))>2_200_000: return JSONResponse({"detail":"Request too large"},status_code=413)
+        limit=MAX_ARCHIVE if request.method=="POST" and re.fullmatch(r"/api/projects/[^/]+/results/import",request.url.path) else 2_200_000
+        length=int(request.headers.get("content-length","0"))
+        if length<0:return JSONResponse({"detail":"Invalid content length"},status_code=400)
+        if length>limit:return JSONResponse({"detail":"Request too large"},status_code=413)
     except ValueError: return JSONResponse({"detail":"Invalid content length"},status_code=400)
     return await call_next(request)
 class Config(BaseModel):
@@ -118,7 +126,7 @@ def home():
     return FileResponse(ROOT/"web"/"index.html",headers={"Cache-Control":"no-store"})
 @app.get("/assets/{name}")
 def asset(name:str):
-    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript","integration_settings.js":"application/javascript","studio.js":"application/javascript","model_views.js":"application/javascript","layout.js":"application/javascript"}
+    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript","integration_settings.js":"application/javascript","studio.js":"application/javascript","preferences.js":"application/javascript","kaggle.js":"application/javascript","colab.js":"application/javascript","model_views.js":"application/javascript","layout.js":"application/javascript"}
     if name not in types: raise HTTPException(404,"Asset not found")
     return FileResponse(ROOT/"web"/name,media_type=types[name],headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 @app.get("/api/projects")
@@ -219,6 +227,62 @@ def upload_dataset(pid:str,p:DatasetUpload):
     except Exception:
         target.unlink(missing_ok=True); raise
     return {"project":project(pid),"dataset":get_dataset(pid,did)}
+def import_result(pid,revision,blob,queue):
+    key="import:"+hashlib.sha256((pid+":"+str(revision)+":").encode()+blob).hexdigest()
+    with LOCK:
+        with db() as c:
+            require_active(c,pid)
+            p=c.execute("SELECT rev,config FROM projects WHERE id=?",(pid,)).fetchone()
+            if p["rev"]!=revision:raise HTTPException(409,"Review the current active project revision")
+            prior=c.execute("SELECT id FROM runs WHERE request_key=?",(key,)).fetchone()
+            if prior:return run(prior["id"])
+            if queue.active or c.execute("SELECT 1 FROM runs WHERE state IN ('queued','running','cancel_requested') LIMIT 1").fetchone():raise HTTPException(409,"Wait for local training to finish before validating a result")
+            if queue.closed:raise HTTPException(503,"Local queue unavailable; restart")
+            if c.execute("SELECT COUNT(*) FROM runs").fetchone()[0]>=100:raise HTTPException(429,"Local alpha run cap reached")
+        if shutil.disk_usage(DATA).free<128_000_000:raise HTTPException(507,"Insufficient free disk for result verification")
+        cfg=json.loads(p["config"]);digest=None;dataset=None
+        if cfg.get("dataset_id"):
+            info=get_dataset(pid,cfg["dataset_id"]);digest=info["digest"]
+            raw=(DATA/"datasets"/(info["id"]+".json")).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=digest:raise HTTPException(409,"Local dataset integrity mismatch")
+            dataset=json.loads(raw)
+        elif family(cfg)["requires_dataset"]:raise HTTPException(422,"Import a compatible dataset first")
+        rid=str(uuid.uuid4());dest=DATA/rid;moved=False
+        with tempfile.TemporaryDirectory(prefix="result-import-",dir=DATA) as tmp:
+            stage=Path(tmp)/"model"
+            try:metrics=reevaluate(blob,stage,cfg,revision,digest,dataset,DATA/"hf-cache")
+            except Exception as exc:
+                # No untrusted archive content or filesystem paths returned to the browser.
+                if type(exc) is ValueError and str(exc) in ("Notebook does not match the selected revision and dataset","Artifact checksum mismatch","Tokenizer differs from local training split or library version","Pinned BERT checkpoint must already be cached locally","Vocabulary differs from local training split","Encoder config or labels mismatch","BERT vocabulary mismatch"):
+                    raise HTTPException(422,str(exc)) from None
+                raise HTTPException(422,"Result archive rejected: invalid bundle, weights, source checksum, or incompatible model") from None
+            try:
+                with db() as c:
+                    c.execute("BEGIN IMMEDIATE")
+                    require_active(c,pid)
+                    current=c.execute("SELECT rev FROM projects WHERE id=?",(pid,)).fetchone()
+                    if current["rev"]!=revision:raise HTTPException(409,"Project changed during verification; review again")
+                    stage.rename(dest);moved=True
+                    c.execute("INSERT INTO runs(id,project_id,rev,state,config,metrics,request_key) VALUES(?,?,?,?,?,?,?)",(rid,pid,revision,"succeeded",json.dumps(cfg),json.dumps(metrics,allow_nan=False),key))
+                    audit(c,"run.imported",rid,{"revision":revision,"trust":"user_runner_reported","evaluation":"local_recomputed"})
+            except Exception:
+                if moved:shutil.rmtree(dest)
+                raise
+        return run(rid)
+
+@app.post("/api/projects/{pid}/results/import",status_code=201)
+async def receive_result(pid:str,revision:int,request:Request):
+    if request.headers.get("content-type","").split(";")[0].strip().lower()!="application/zip":raise HTTPException(415,"Upload a Tensoraft notebook ZIP")
+    if revision<1:raise HTTPException(422,"Invalid revision")
+    if not IMPORT_LOCK.acquire(blocking=False):raise HTTPException(409,"Another result import is in progress")
+    try:
+        body=bytearray()
+        async for chunk in request.stream():
+            if len(body)+len(chunk)>MAX_ARCHIVE:raise HTTPException(413,"Result ZIP exceeds 24 MB")
+            body.extend(chunk)
+        return await run_in_threadpool(import_result,pid,revision,bytes(body),request.app.state.queue)
+    finally:IMPORT_LOCK.release()
+
 @app.get("/api/projects/{pid}/runs")
 def runs(pid:str):
     project(pid)
@@ -360,3 +424,37 @@ def notebook(pid:str,revision:int):
     try: nb=build_notebook(cfg,revision,digest,ROOT/"modelbuilder")
     except ValueError as e: raise HTTPException(422,str(e))
     return Response(json.dumps(nb,ensure_ascii=False),media_type="application/x-ipynb+json",headers={"Content-Disposition":"attachment; filename=tensoraft-rev-"+str(revision)+".ipynb","Cache-Control":"no-store"})
+
+# The private Kaggle research pilot never uploads private project datasets.
+from . import kaggle_runner
+from .integrations import require_origin
+
+class KaggleSubmit(BaseModel):
+    revision:int=Field(ge=1)
+    owner:str=Field(min_length=1,max_length=50)
+    accelerator:Literal["cpu","NvidiaTeslaT4"]="cpu"
+    request_key:str=Field(min_length=8,max_length=100)
+    consent:Literal[True]
+
+@app.get("/api/projects/{pid}/kaggle/bundle")
+def kaggle_bundle(pid:str,revision:int,owner:str,accelerator:Literal["cpu","NvidiaTeslaT4"]="cpu"):
+    content=kaggle_runner.package(project(pid),revision,owner,accelerator,ROOT)
+    return Response(content,media_type="application/zip",headers={"Content-Disposition":"attachment; filename=tensoraft-kaggle.zip","Cache-Control":"no-store"})
+
+@app.get("/api/projects/{pid}/kaggle/jobs")
+def kaggle_jobs(pid:str):
+    project(pid)
+    return kaggle_runner.list_jobs(DATA,pid)
+
+@app.post("/api/projects/{pid}/kaggle/jobs",status_code=202)
+def kaggle_submit(pid:str,p:KaggleSubmit,request:Request):
+    require_origin(request)
+    return kaggle_runner.submit(project(pid),p.revision,p.owner,p.accelerator,p.request_key,ROOT,DATA)
+
+@app.post("/api/projects/{pid}/kaggle/jobs/{job}/refresh")
+def kaggle_refresh(pid:str,job:str,request:Request):
+    require_origin(request)
+    project(pid)
+    if kaggle_runner.get_job(DATA,job)["project_id"]!=pid:
+        raise HTTPException(404,"Remote job not found")
+    return kaggle_runner.refresh(DATA,job)
