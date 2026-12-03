@@ -8,7 +8,8 @@ from .project_lifecycle import migrate,require_active,router as project_router
 from .notebooks import build_notebook
 from .compute import capabilities
 from .local_queue import LocalQueue,OwnerLock,QUEUE_LIMIT,PENDING,PENDING_MARKS
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
+from .assistant_parts import DesignPreviewPart, build_design_part
 from typing import Literal
 from .engine import train, predict
 from .families import Method,DecoderOptions,family,catalog,canonical_config,preserve_options,preview
@@ -69,6 +70,17 @@ class Create(BaseModel):
     title:str=Field(min_length=1,max_length=100)
     objective:str=Field(default="",max_length=2000)
     config:Config=Field(default_factory=Config)
+class PreviewCandidate(Config):
+    model_config=ConfigDict(extra="forbid", strict=True)
+    width:int
+    heads:int
+    layers:int
+    epochs:int
+    method:Method
+class DesignPreviewRequest(BaseModel):
+    model_config=ConfigDict(extra="forbid", strict=True)
+    expected_revision:int=Field(ge=1)
+    candidate:PreviewCandidate
 class Patch(Config):
     expected_revision:int=Field(ge=1)
     detach_dataset:bool=False
@@ -128,6 +140,16 @@ def model_families():
 def design_preview(p:Config):
     try: return preview(p.model_dump(exclude_none=True))
     except ValueError as e: raise HTTPException(422,str(e))
+@app.post("/api/projects/{pid}/assistant/design-preview",response_model=DesignPreviewPart)
+def assistant_design_preview(pid:str,p:DesignPreviewRequest):
+    current=project(pid)
+    if current["status"]!="active": raise HTTPException(409,"Project is not active")
+    if current["rev"]!=p.expected_revision: raise HTTPException(409,"Revision conflict; reload before previewing")
+    try:
+        return build_design_part(pid,current["rev"],current["config"],p.candidate.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(422,str(e)) from None
+
 @app.post("/api/projects",status_code=201)
 def create(p:Create):
     try: spec=canonical_config(p.config.model_dump(exclude_none=True))
