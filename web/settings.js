@@ -1,3 +1,4 @@
+import {integrationSettings} from "./integration_settings.js";
 import {api,el,field,props,block,note,table} from "./ui.js";
 export function applyTheme(mode){
   if(!["light","dark","system"].includes(mode))mode="system";
@@ -51,6 +52,7 @@ export function computePage(root,p,button,families=[]){
 }
 export function settings(root,button){
  const app=block(root,"Appearance");const theme=field(app,"Theme","select",localStorage.getItem("tensoraft.theme")||"system",[["system","System"],["light","Light"],["dark","Dark"]]);theme.onchange=()=>applyTheme(theme.value);app.append(note("This preference is stored in your browser."));
- const privacy=block(root,"Privacy and data");privacy.append(props([["Access","Loopback only"],["Accounts","Single-user local alpha"],["Training data","Stored locally"],["Export","No raw rows included by default"],["Cloud credentials","None connected"]]),note("Do not expose this service publicly. Multi-tenant authentication, remote credential storage and permanent data purge are not implemented."));
+ const privacy=block(root,"Privacy and data");privacy.append(props([["Access","Loopback only"],["Accounts","Single-user local alpha"],["Training data","Stored locally"],["Export","No raw rows included by default"],["Cloud credentials","See integration settings"]]),note("Do not expose this service publicly. Multi-tenant authentication, remote credential storage and permanent data purge are not implemented."));
+ integrationSettings(root,button);
  computePage(root,null,button);
 }

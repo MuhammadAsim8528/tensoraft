@@ -4,3 +4,6 @@ fastapi
 uvicorn
 pytest
 httpx
+keyring
+google-auth
+requests
