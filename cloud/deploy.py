@@ -1,9 +1,6 @@
-"""Deploy only the bounded AWS staging control plane, using local AWS credentials.
-
-Run from the repository root: python -m cloud.deploy --email <approved Google account>
-No billable GPU or always-on worker is created. AWS usage charges can apply.
-"""
+"""Create or review an AWS staging change set. Never reads OAuth/provider secrets."""
 import argparse
+import hashlib
 import json
 import uuid
 import boto3
@@ -12,56 +9,48 @@ from .template import template
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--email",required=True)
-    p.add_argument("--region",default="us-east-1",choices=["us-east-1"])
+    p.add_argument("--email",help="Approved test account for new stacks only")
+    p.add_argument("--region",default="us-east-1")
     p.add_argument("--stack",default="tensoraft-staging")
+    p.add_argument("--apply",action="store_true",help="Apply a reviewed non-destructive change set")
     args=p.parse_args()
-    session=boto3.Session(region_name=args.region)
-    cf=session.client("cloudformation")
-    body=json.dumps(template())
+    cf=boto3.Session(region_name=args.region).client("cloudformation")
+    body=json.dumps(template(),separators=(",",":"))
+    if len(body.encode())>51200:raise SystemExit("Template exceeds inline CloudFormation limit")
     cf.validate_template(TemplateBody=body)
-    print("AWS CloudFormation template validated",flush=True)
-    try:
-        current=cf.describe_stacks(StackName=args.stack)["Stacks"][0]
+    try:current=cf.describe_stacks(StackName=args.stack)["Stacks"][0]
     except ClientError as e:
-        if e.response["Error"]["Code"]!="ValidationError" or "does not exist" not in e.response["Error"]["Message"]:
-            raise
+        if e.response["Error"]["Code"]!="ValidationError" or "does not exist" not in e.response["Error"]["Message"]:raise
         current=None
-    if current:
-        raise SystemExit("Stack already exists; review its status before any update.")
-    domain="tensoraft-stage-"+uuid.uuid4().hex[:12]
-    cf.create_stack(StackName=args.stack,TemplateBody=body,
-        Parameters=[{"ParameterKey":"AllowedEmail","ParameterValue":args.email},{"ParameterKey":"DomainPrefix","ParameterValue":domain}],
-        Capabilities=["CAPABILITY_IAM"],OnFailure="ROLLBACK",TimeoutInMinutes=15,
-        Tags=[{"Key":"Application","Value":"Tensoraft"},{"Key":"Environment","Value":"staging"}])
-    print("Stack creation submitted. Waiting for AWS completion status.",flush=True)
-    cf.get_waiter("stack_create_complete").wait(StackName=args.stack,WaiterConfig={"Delay":8,"MaxAttempts":100})
+    if current is None:
+        if not args.email:raise SystemExit("A new stack requires --email")
+        if not args.apply:raise SystemExit("New stack not created. Use --apply to authorize creation.")
+        cf.create_stack(StackName=args.stack,TemplateBody=body,Parameters=[{"ParameterKey":"AllowedEmail","ParameterValue":args.email},{"ParameterKey":"DomainPrefix","ParameterValue":"tensoraft-stage-"+uuid.uuid4().hex[:12]}],Capabilities=["CAPABILITY_IAM"],OnFailure="ROLLBACK",TimeoutInMinutes=15,Tags=[{"Key":"Application","Value":"Tensoraft"},{"Key":"Environment","Value":"staging"}])
+        cf.get_waiter("stack_create_complete").wait(StackName=args.stack)
+    else:
+        if args.email:raise SystemExit("Updates preserve the existing approved identity; omit --email")
+        if current["StackStatus"] not in ("CREATE_COMPLETE","UPDATE_COMPLETE","UPDATE_ROLLBACK_COMPLETE"):raise SystemExit("Stack is not in a stable state")
+        name="release-"+hashlib.sha256(body.encode()).hexdigest()[:16]
+        cf.create_change_set(StackName=args.stack,ChangeSetName=name,ChangeSetType="UPDATE",TemplateBody=body,Parameters=[{"ParameterKey":x["ParameterKey"],"UsePreviousValue":True} for x in current["Parameters"]],Capabilities=["CAPABILITY_IAM"])
+        try:cf.get_waiter("change_set_create_complete").wait(StackName=args.stack,ChangeSetName=name)
+        except Exception:
+            status=cf.describe_change_set(StackName=args.stack,ChangeSetName=name)
+            raise SystemExit("Change set unavailable: "+str(status.get("StatusReason","unknown")))
+        changes=cf.describe_change_set(StackName=args.stack,ChangeSetName=name)
+        if changes.get("NextToken"):raise SystemExit("Review all paginated changes manually before applying")
+        rows=[x["ResourceChange"] for x in changes.get("Changes",[])]
+        for row in rows:print(row["Action"],row["LogicalResourceId"],row.get("Replacement",""))
+        unsafe=[x for x in rows if x["Action"]=="Remove" or (x.get("Replacement") in ("True","Conditional") and x["LogicalResourceId"] not in ("ApiPermission","SignupPermission"))]
+        if unsafe:raise SystemExit("Destructive/replacement changes refused")
+        if not args.apply:
+            print("Review-only change set:",name)
+            return
+        cf.execute_change_set(StackName=args.stack,ChangeSetName=name)
+        cf.get_waiter("stack_update_complete").wait(StackName=args.stack)
     stack=cf.describe_stacks(StackName=args.stack)["Stacks"][0]
-    outputs={x["OutputKey"]:x["OutputValue"] for x in stack["Outputs"]}
-    print("Stack status:",stack["StackStatus"],flush=True)
-    print("Cloud URL:",outputs["ApiUrl"]+"/",flush=True)
-    print("Google callback:",outputs["GoogleRedirect"],flush=True)
-    # Credentials remain on the local machine and in Cognito's identity-provider config.
-    # Do not print SDK requests or responses from identity-provider operations.
-    from modelbuilder.integrations import google_config
-    cfg=google_config()
-    if not cfg:
-        print("Google client not configured locally; federation pending.",flush=True)
-        return
-    idp=session.client("cognito-idp")
-    pool,client=outputs["PoolId"],outputs["ClientId"]
-    try:
-        idp.create_identity_provider(UserPoolId=pool,ProviderName="Google",ProviderType="Google",
-            ProviderDetails={"client_id":cfg[0],"client_secret":cfg[1],"authorize_scopes":"openid email profile"},
-            AttributeMapping={"email":"email","email_verified":"email_verified","name":"name"})
-        idp.update_user_pool_client(UserPoolId=pool,ClientId=client,ClientName="Tensoraft staging",
-            PreventUserExistenceErrors="ENABLED",SupportedIdentityProviders=["Google"],
-            AllowedOAuthFlowsUserPoolClient=True,AllowedOAuthFlows=["code"],AllowedOAuthScopes=["openid","email","profile"],
-            CallbackURLs=[outputs["ApiUrl"]+"/"],LogoutURLs=[outputs["ApiUrl"]+"/"],ExplicitAuthFlows=["ALLOW_REFRESH_TOKEN_AUTH"],
-            AccessTokenValidity=15,IdTokenValidity=15,RefreshTokenValidity=1,
-            TokenValidityUnits={"AccessToken":"minutes","IdToken":"minutes","RefreshToken":"days"},EnableTokenRevocation=True)
-        print("Google identity provider configured in Cognito. Google redirect registration and live consent still required.",flush=True)
-    except ClientError as exc:
-        print("Google federation setup did not complete. AWS error code:",exc.response["Error"]["Code"],flush=True)
+    print("Stack status:",stack["StackStatus"])
+    for output in stack.get("Outputs",[]):
+        if output["OutputKey"] in ("ApiUrl","GoogleRedirect"):print(output["OutputKey"]+":",output["OutputValue"])
+    print("OAuth and provider credentials are configured separately; no credential changes made.")
 
 if __name__=="__main__":main()
