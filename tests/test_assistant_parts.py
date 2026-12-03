@@ -46,7 +46,8 @@ def test_preview_preserves_options_and_flags_dataset_detachment(tmp_path, monkey
         p = c.post("/api/projects", json={"title": "Dataset preview", "config": config}).json()
         pid = p["id"]
         csv = "text,label\n" + "\n".join(
-            f"{label} example {index},{label}" for label in ("fruit", "vehicle") for index in range(12))
+            f"{label} example {word},{label}" for label in ("fruit", "vehicle")
+            for word in "red blue green orange yellow violet brown black white silver gold pink".split())
         imported = c.post(f"/api/projects/{pid}/dataset",
                           json={"expected_revision": 1, "csv_text": csv})
         assert imported.status_code == 201, imported.text
