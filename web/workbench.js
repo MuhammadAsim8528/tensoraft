@@ -1,3 +1,4 @@
+import {studio} from "./studio.js";
 import { api, el, btn, field, props, block, table, note } from "./ui.js";
 import {setupLayout} from "./layout.js";
 import {applyTheme,projectSettings,library,computePage,settings} from "./settings.js";
@@ -12,7 +13,7 @@ function button(text,fn,cls){return btn(text,()=>action(fn),cls)}
 function navButton(label,fn,active,disabled=false){const b=button(label,fn,active?"active":"");b.title=label;b.disabled=disabled;if(active)b.setAttribute("aria-current","page");return b}
 function projectList(){const query=$("#project-filter").value.trim().toLowerCase(),matches=S.projects.filter(p=>p.title.toLowerCase().includes(query));$("#projects").replaceChildren(...matches.map(p=>navButton(p.title,()=>openProject(p),S.project?.id===p.id)));if(!matches.length)$("#projects").append(el("p",query?"No matching projects":"No active projects","nav-empty muted"))}
 function nav(){
- $("#global-nav").replaceChildren(...["Projects","Settings"].map(v=>navButton(v,()=>{S.view=v;layout.closeNavigation();render()},S.view===v)));
+ $("#global-nav").replaceChildren(...["Studio","Projects","Settings"].map(v=>navButton(v,()=>{S.view=v;layout.closeNavigation();render()},S.view===v)));
  $("#nav").replaceChildren(...sections.map(([n,k])=>navButton(k+"  "+n,()=>{S.view=n;layout.closeNavigation();render()},S.view===n&&!!S.project,!S.project)));
  projectList()
 }
@@ -97,6 +98,7 @@ function output(r,release){const ready=S.runs.filter(x=>x.state==="succeeded");i
 function operations(r){let b=block(r,"Local service health");api("/health").then(h=>{b.append(props([["Database",h.database],["Uptime",h.uptime_seconds+" s"],["Active run",h.active_run||"None"],["Queue availability",h.queue_available?"Available":"Restart required"],["Pending queue limit",h.queue_limit]]),el("pre",JSON.stringify(h.run_counts,null,2)));let a=block(r,"Recent lifecycle events");a.append(table(["Event","Entity","Time"],h.recent_events.map(x=>[x.kind,x.entity.slice(0,8),x.recorded_at])))}).catch(e=>b.append(el("p",e.message,"error")));r.append(note("Local health and audit only. Production telemetry and alerts are not yet installed."))}
 async function openProject(p){layout.closeNavigation();S.project=p;S.view="Overview";S.run=null;S.runs=[];S.active=false;S.selected=null;await refreshRuns();if(S.project?.id===p.id)render()}
 function render(){nav();
+ if(S.view==="Studio"){studio(head("Studio","AI-assisted model development. Review every proposed change.","WORKSPACE"),S.project,button,()=>{$("#new").click()});return}
  if(S.view==="Projects"){let r=head("Projects","Manage active, archived and trashed projects.","WORKSPACE");library(r,button,openProject,load);$("#actions").append(button("New model",()=>{S.project=null;S.view="New";nav();intro()},"primary"));return}
  if(S.view==="Settings"){settings(head("Settings","Workspace preferences, privacy and compute.","WORKSPACE"),button);return}
  if(!S.project){intro();return}const c=S.project.config,r=head(S.project.title,familyOf(S.families,c).name+" / "+familyOf(S.families,c).initialization+" / local CPU",S.view.toUpperCase());$("#actions").append(button("Project settings",()=>{S.view="Project settings";render()}));if(S.view!=="Architecture")$("#inspector").append(el("h3","Model properties"),props([["Revision",S.project.rev],["Task",familyOf(S.families,c).task],["Method",c.method||"scratch"],["Epochs",c.epochs]]));({Overview:overview,Architecture:architecture,Data:data,Experiments:experiments,Playground:r=>output(r,false),Releases:r=>output(r,true),Operations:operations,Compute:r=>computePage(r,S.project,button,S.families),"Project settings":r=>projectSettings(r,S.project,button,async p=>{S.project=p;await load();render()},async()=>{S.project=null;S.run=null;S.active=false;S.view="Projects";await load();render()})})[S.view](r)}
@@ -108,7 +110,7 @@ async function poll(){if(polling||document.hidden||!S.project||!S.active)return;
 setInterval(poll,1800);
 async function initialize(){
  $("#new").disabled=true;$("#connection").textContent="Connecting";msg();
- try{S.families=await api("/model-families");await load();$("#connection").textContent="Local API connected";$("#new").disabled=false;S.view="Projects";render()}
+ try{S.families=await api("/model-families");await load();$("#connection").textContent="Local API connected";$("#new").disabled=false;S.view="Studio";render()}
  catch(e){$("#connection").textContent="Local API unavailable";const r=head("Workspace unavailable","Check that the local Tensoraft service is running.","CONNECTION");r.append(note(e.message),button("Retry connection",initialize,"primary"))}
 }
 initialize();

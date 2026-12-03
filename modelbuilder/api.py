@@ -8,6 +8,7 @@ from .project_lifecycle import migrate,require_active,router as project_router
 from .notebooks import build_notebook
 from .compute import capabilities
 from .integrations import router as integrations_router
+from .assistant import router as assistant_router
 from .local_queue import LocalQueue,OwnerLock,QUEUE_LIMIT,PENDING,PENDING_MARKS
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -51,6 +52,7 @@ async def lifespan(app):
         owner.close()
 app=FastAPI(title="Tensoraft local alpha",lifespan=lifespan,docs_url=None,redoc_url=None)
 app.include_router(integrations_router)
+app.include_router(assistant_router)
 @app.middleware("http")
 async def local_only(request:Request,call_next):
     host=request.headers.get("host","")
@@ -116,7 +118,7 @@ def home():
     return FileResponse(ROOT/"web"/"index.html",headers={"Cache-Control":"no-store"})
 @app.get("/assets/{name}")
 def asset(name:str):
-    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript","integration_settings.js":"application/javascript","model_views.js":"application/javascript","layout.js":"application/javascript"}
+    types={"mark.svg":"image/svg+xml","workbench.css":"text/css","workbench.js":"application/javascript","ui.js":"application/javascript","settings.js":"application/javascript","integration_settings.js":"application/javascript","studio.js":"application/javascript","model_views.js":"application/javascript","layout.js":"application/javascript"}
     if name not in types: raise HTTPException(404,"Asset not found")
     return FileResponse(ROOT/"web"/name,media_type=types[name],headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
 @app.get("/api/projects")

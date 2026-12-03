@@ -30,3 +30,4 @@ body{height:100dvh;display:flex;flex-direction:column;overflow:hidden}
 .shell.narrow .rail,.shell.narrow .inspector{position:fixed;top:0;bottom:0;width:min(340px,calc(100vw - 40px));z-index:9;box-shadow:0 0 24px #0003}
 .shell.narrow .rail{left:0}.shell.narrow .inspector{right:0}
 @media(max-width:600px){.top{padding:0 8px;gap:5px}.brand{font-size:18px;gap:5px}.brand img{width:23px;height:23px}.crumb,#connection{display:none}.topright{gap:3px}.heading{flex-wrap:wrap}.canvas{padding:12px}.intro{margin:12px 0}.intro h2{font-size:19px}.grid{grid-template-columns:1fr}.status span:first-child{display:none}}
+.studio-history{display:grid;gap:14px;margin:20px 0}.studio-message{border-bottom:1px solid var(--line,#31413c);padding:12px 0}.studio-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;margin:8px 0}.studio-message strong{font-size:13px}
