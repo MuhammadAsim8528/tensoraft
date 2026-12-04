@@ -174,3 +174,30 @@ def test_token_and_routes(env):
     assert r["Runs"]["Properties"]["PointInTimeRecoverySpecification"]["PointInTimeRecoveryEnabled"]
     assert r["Artifacts"]["Properties"]["VersioningConfiguration"]["Status"]=="Enabled"
     assert not any(x["Type"] in ("AWS::EC2::Instance","AWS::SageMaker::Endpoint") for x in r.values())
+
+
+def test_google_readiness_no_secret_disclosure(monkeypatch,embedded):
+    class FakeIdentity:
+        providers=["COGNITO"]
+        def client(self,name):
+            assert name=="cognito-idp"
+            return self
+        def describe_user_pool_client(self,**kwargs):
+            return {"UserPoolClient":{"SupportedIdentityProviders":self.providers,"ClientSecret":"never-return-this"}}
+    fake=FakeIdentity()
+    monkeypatch.setitem(embedded,"boto3",fake)
+    monkeypatch.setitem(embedded,"_auth_cache",(0,None))
+    monkeypatch.setenv("POOL_ID","pool")
+    monkeypatch.setenv("CLIENT_ID","client")
+    monkeypatch.setenv("COGNITO_DOMAIN","https://example.auth.us-east-1.amazoncognito.com")
+    r=embedded["handler"]({"routeKey":"GET /config"},None)
+    assert payload(r)["google_ready"] is False
+    assert "never-return-this" not in r["body"]
+    fake.providers=["Google"]
+    monkeypatch.setitem(embedded,"_auth_cache",(0,None))
+    assert payload(embedded["handler"]({"routeKey":"GET /config"},None))["google_ready"] is True
+    class Unavailable:
+        def client(self,name):raise RuntimeError("offline")
+    monkeypatch.setitem(embedded,"boto3",Unavailable())
+    monkeypatch.setitem(embedded,"_auth_cache",(0,None))
+    assert payload(embedded["handler"]({"routeKey":"GET /config"},None))["google_ready"] is None

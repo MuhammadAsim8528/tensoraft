@@ -1,0 +1,18 @@
+.logo-customizable { max-width: 80%; max-height: 100%; }
+.banner-customizable { padding: 28px 0px 24px 0px; background-color: #14211e; }
+.label-customizable { font-weight: 600; }
+.textDescription-customizable { padding-top: 12px; padding-bottom: 12px; display: block; font-size: 16px; }
+.idpDescription-customizable { padding-top: 12px; padding-bottom: 12px; display: block; font-size: 16px; }
+.legalText-customizable { color: #52665a; font-size: 12px; }
+.submitButton-customizable { font-size: 14px; font-weight: 600; margin: 20px 0px 10px 0px; height: 44px; width: 100%; color: #ffffff; background-color: #286743; text-align: center; }
+.submitButton-customizable:hover { color: #ffffff; background-color: #1d5033; }
+.errorMessage-customizable { padding: 10px; font-size: 14px; width: 100%; background: #fff4f0; border: 1px solid #b84d3b; color: #923528; }
+.inputField-customizable { width: 100%; height: 42px; color: #23332b; background-color: #ffffff; border: 1px solid #cbd8cf; border-radius: 7px; }
+.inputField-customizable:focus { border-color: #286743; outline: 0; }
+.idpButton-customizable { height: 44px; width: 100%; text-align: center; margin-bottom: 15px; color: #ffffff; background-color: #286743; border-color: #286743; }
+.idpButton-customizable:hover { color: #ffffff; background-color: #1d5033; }
+.socialButton-customizable { border-radius: 7px; height: 44px; margin-bottom: 15px; padding: 1px; text-align: left; width: 100%; }
+.redirect-customizable { text-align: center; }
+.passwordCheck-notValid-customizable { color: #923528; }
+.passwordCheck-valid-customizable { color: #286743; }
+.background-customizable { background-color: #eef3ef; }

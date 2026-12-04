@@ -65,12 +65,26 @@ def handler(event, context):
         return reply(200,project_view(row)) if row else reply(404,{"detail":"Project not found"})
     return reply(404,{"detail":"Route not found"})
 
+# Cache only a public boolean, never provider credentials or client details.
+_auth_cache=(0,None)
+def google_ready():
+    global _auth_cache
+    now=time.monotonic()
+    if now<_auth_cache[0]:return _auth_cache[1]
+    try:
+        data=boto3.client("cognito-idp").describe_user_pool_client(UserPoolId=os.environ["POOL_ID"],ClientId=os.environ["CLIENT_ID"])
+        ready="Google" in data["UserPoolClient"].get("SupportedIdentityProviders",[])
+    except Exception:
+        ready=None
+    _auth_cache=(now+15,ready)
+    return ready
+
 # The deployment generator embeds static source and public OAuth configuration.
 _api_handler = handler
 def handler(event, context):
     route=event.get("routeKey")
     if route=="GET /config":
-        return reply(200,{"domain":os.environ["COGNITO_DOMAIN"],"client_id":os.environ["CLIENT_ID"]})
+        return reply(200,{"domain":os.environ["COGNITO_DOMAIN"],"client_id":os.environ["CLIENT_ID"],"google_ready":google_ready()})
     if route in ("GET /","GET /app.js"):
         domain=os.environ["COGNITO_DOMAIN"]
         content=PORTAL_HTML if route=="GET /" else PORTAL_JS

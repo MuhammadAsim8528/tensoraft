@@ -90,6 +90,17 @@ async function project(root,id,generation){
 function compute(root){heading(root,"Compute","Choose the environment that matches your resources.");const b=block(root,"Portable execution");for(const [id,name] of Object.entries(providers)){const row=el("article",undefined,"run");row.append(el("strong",name),el("p",id==="local"?"Run the generated notebook using a compatible local Python environment.":"Manual notebook execution. Account authorization and direct remote job control are not configured in this cloud preview.","muted"));if(providerLinks[id])row.append(link("Open "+name,providerLinks[id]));b.append(row)}root.append(el("p","No cloud GPU or paid job launches from this page. The local Tensoraft application offers additional experimental adapters.","notice"))}
 function settings(root){heading(root,"Settings","Appearance and experience preferences.");const b=block(root,"Workspace preferences"),theme=options(b,"Theme",{signature:"Signature",dark:"Full Dark",light:"Light"},pref("theme","signature")),mode=options(b,"Experience",modes,pref("mode","beginner"));theme.onchange=()=>{savePref("theme",theme.value);applyPreferences()};mode.onchange=()=>{savePref("mode",mode.value);applyPreferences()};const auth=block(root,"Account and providers");auth.append(el("p","Google OAuth is required for cloud access. API credentials are not accepted by this preview. The local app provides a Windows credential vault; cloud provider-key storage is a separate release gate.","notice"))}
 async function render(){const n=++renderGeneration,root=$("content");root.replaceChildren();for(const b of $("nav").querySelectorAll("button")){if(b.dataset.view===(view==="project"?"projects":view))b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}if(view==="studio")await home(root,n);else if(view==="projects")await projects(root,n);else if(view==="project")await project(root,selected,n);else if(view==="compute")compute(root);else settings(root)}
+function updateAuth(){
+ const ready=cfg?.google_ready===true;
+ $("signin").disabled=!ready;
+ $("auth-state").textContent=ready?"Google sign-in is available.":cfg?.google_ready===false?"Google sign-in is not configured yet. Your workspace is protected until setup is complete.":"Sign-in availability could not be checked. Try again.";
+}
+async function refreshAuth(){
+ $("signin").disabled=true;$("auth-state").textContent="Checking sign-in availability...";
+ try{const r=await fetch("/config",{cache:"no-store"});if(!r.ok)throw Error("Unavailable");cfg=await r.json()}catch{cfg=null}
+ updateAuth();
+}
+$("auth-retry").onclick=refreshAuth;
 async function initialize(){
  applyPreferences();
  try{
@@ -102,9 +113,9 @@ async function initialize(){
    if(!reply.ok)throw Error("Google sign-in could not be completed.");const tokens=await reply.json();if(!tokens.access_token)throw Error("No access token returned");
    token=tokens.access_token;expires=Date.now()+Number(tokens.expires_in||0)*1000;loggedIn();await render();status("Signed in to Tensoraft Cloud.");
   }
- }catch(e){status(e.message,true)}finally{$("signin").disabled=!cfg}
+ }catch(e){status(e.message,true)}finally{updateAuth()}
 }
-$("signin").onclick=async()=>{try{const state=random(),verifier=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));sessionStorage.setItem("tf-oauth",JSON.stringify({state,verifier,created:Date.now()}));const q=new URLSearchParams({client_id:cfg.client_id,response_type:"code",scope:"openid email profile",redirect_uri:redirect,state,code_challenge:challenge,code_challenge_method:"S256",identity_provider:"Google"});location.assign(cfg.domain+"/oauth2/authorize?"+q)}catch(e){status(e.message,true)}};
+$("signin").onclick=async()=>{try{await refreshAuth();if(cfg?.google_ready!==true)return;const state=random(),verifier=random(),challenge=encode(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));sessionStorage.setItem("tf-oauth",JSON.stringify({state,verifier,created:Date.now()}));const q=new URLSearchParams({client_id:cfg.client_id,response_type:"code",scope:"openid email profile",redirect_uri:redirect,state,code_challenge:challenge,code_challenge_method:"S256",identity_provider:"Google"});location.assign(cfg.domain+"/oauth2/authorize?"+q)}catch(e){status(e.message,true)}};
 $("logout").onclick=()=>{token=null;expires=0;sessionStorage.removeItem("tf-oauth");location.assign(cfg.domain+"/logout?"+new URLSearchParams({client_id:cfg.client_id,logout_uri:redirect}))};
 for(const b of $("nav").querySelectorAll("button"))b.onclick=()=>go(b.dataset.view);
 initialize();
