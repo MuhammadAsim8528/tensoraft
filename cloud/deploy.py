@@ -6,6 +6,7 @@ import uuid
 import boto3
 from botocore.exceptions import ClientError
 from .template import template
+from .build_package import build,candidate_template
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -13,9 +14,25 @@ def main():
     p.add_argument("--region",default="us-east-1")
     p.add_argument("--stack",default="tensoraft-staging")
     p.add_argument("--apply",action="store_true",help="Apply a reviewed non-destructive change set")
+    p.add_argument("--package-bucket")
+    p.add_argument("--package-key")
+    p.add_argument("--package-version")
     args=p.parse_args()
-    cf=boto3.Session(region_name=args.region).client("cloudformation")
-    body=json.dumps(template(),separators=(",",":"))
+    session=boto3.Session(region_name=args.region)
+    cf=session.client("cloudformation")
+    package=(args.package_bucket,args.package_key,args.package_version)
+    if any(package):
+        if not all(package):raise SystemExit("Provide bucket, key and exact version together")
+        expected=hashlib.sha256(build()).hexdigest()
+        if args.package_key!="releases/"+expected+".zip":raise SystemExit("Release key must contain the local package SHA256")
+        s3=session.client("s3")
+        response=s3.get_object(Bucket=package[0],Key=package[1],VersionId=package[2])
+        with response["Body"] as stream:raw=stream.read(500001)
+        if len(raw)>500000 or hashlib.sha256(raw).hexdigest()!=expected:raise SystemExit("Uploaded package does not match local build")
+        selected=candidate_template(*package)
+    else:
+        selected=template()
+    body=json.dumps(selected,separators=(",",":"))
     if len(body.encode())>51200:raise SystemExit("Template exceeds inline CloudFormation limit")
     cf.validate_template(TemplateBody=body)
     try:current=cf.describe_stacks(StackName=args.stack)["Stacks"][0]

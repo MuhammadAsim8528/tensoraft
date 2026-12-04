@@ -12,8 +12,8 @@ MAX_METADATA=2_000_000
 MAX_WEIGHTS=20_000_000
 COMMON={"manifest.json","metrics.json","config.json","model.safetensors"}
 BERT_FILES={"tokenizer.json","tokenizer_config.json","special_tokens_map.json","vocab.txt","labels.json","provenance.json","added_tokens.json","LICENSE.txt"}
-EXTRA={"notebook-provenance.json","README.txt","requirements-ml.txt","engine.py",
-       *("training-source/"+n for n in ("engine.py","datasets.py","corpus.py","families.py","language_model.py","pretrained.py","resources/apache-2.0.txt"))}
+EXTRA={"notebook-provenance.json","README.txt","requirements-ml.txt","engine.py","encoder_spec.py",
+       *("training-source/"+n for n in ("engine.py","encoder_spec.py","datasets.py","corpus.py","families.py","language_model.py","pretrained.py","resources/apache-2.0.txt"))}
 ALLOWED=COMMON|BERT_FILES|{"vocab.json","recipe.json","generation_config.json"}|EXTRA
 HEX=re.compile(r"^[a-f0-9]{64}$")
 

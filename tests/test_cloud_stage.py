@@ -35,7 +35,10 @@ class Table:
     def update_item(self,Key,ConditionExpression,UpdateExpression,ExpressionAttributeNames,ExpressionAttributeValues,**kwargs):
         row=self.rows.get(self.key(Key));v=ExpressionAttributeValues
         if not row:raise error("ConditionalCheckFailedException")
-        if ":old" in v:
+        if ":dataset" in v:
+            if row["revision"]!=v[":old"] or row.get("status","active")!="active":raise error("ConditionalCheckFailedException")
+            row.update(dataset_receipt=v[":dataset"],revision=v[":next"],updated=v[":u"])
+        elif ":old" in v:
             if row["revision"]!=v[":old"]:raise error("ConditionalCheckFailedException")
             row.update(title=v[":t"],objective=v[":o"],status=v[":s"],revision=v[":next"],updated=v[":u"])
         elif ":cancelled" in v:

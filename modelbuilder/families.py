@@ -2,7 +2,7 @@
 from typing import Literal,get_args
 from pydantic import BaseModel,Field,ConfigDict
 from importlib.util import find_spec
-from .engine import validate,encoder_settings,bert_settings,MAX_VOCAB,TOP_CHOICES,ENCODER_CHOICES,BLOCK_CHOICES,BLOCK_DEFAULT,BERT_CHOICES
+from .encoder_spec import canonical_encoder,validate,encoder_settings,bert_settings,MAX_VOCAB,TOP_CHOICES,ENCODER_CHOICES,BLOCK_CHOICES,BLOCK_DEFAULT,BERT_CHOICES
 
 Method=Literal["scratch","pretrained_bert","scratch_lm"]
 OPTION_KEYS={"scratch":"encoder","pretrained_bert":"bert","scratch_lm":"decoder"}
@@ -53,7 +53,9 @@ def canonical_config(config):
     result=dict(config)
     method=result.get("method","scratch")
     if method=="scratch_lm": result["decoder"]=decoder_settings(result)
-    elif method=="scratch": result["encoder"]=encoder_settings(result)
+    elif method=="scratch":
+        clean=canonical_encoder({k:v for k,v in result.items() if k!="dataset_id"})
+        result["encoder"]=clean["encoder"]
     else: result["bert"]=bert_settings(result)
     return result
 

@@ -31,7 +31,7 @@ def portal_source():
     nb=build_notebook(cfg,1,None,HERE.parent/"modelbuilder")
     raw=json.dumps(nb,ensure_ascii=False,separators=(",",":")).encode("utf-8")
     code="\n".join(x for x in (HERE/"handler.py").read_text(encoding="utf-8").splitlines() if "# LOCAL_IMPORT" not in x)
-    workflows=(HERE/"workflows.py").read_text(encoding="utf-8")
+    workflows=(HERE.parent/"modelbuilder"/"encoder_spec.py").read_text(encoding="utf-8")+"\n"+(HERE.parent/"modelbuilder"/"datasets.py").read_text(encoding="utf-8")+"\n"+(HERE/"workflows.py").read_text(encoding="utf-8")
     return code+"\n"+workflows+"\nNOTEBOOK_CONFIG="+repr(cfg)+"\nNOTEBOOK_Z="+repr(base64.b64encode(zlib.compress(raw,9)).decode())+"\nPORTAL_HTML="+repr(html)+"\nPORTAL_JS="+repr((HERE/"portal.js").read_text(encoding="utf-8"))
 
 def packed_source():
@@ -59,7 +59,7 @@ def template():
     r["Authorizer"]=resource("AWS::ApiGatewayV2::Authorizer",{"ApiId":ref("HttpApi"),"Name":"CognitoAccess","AuthorizerType":"JWT","IdentitySource":["$request.header.Authorization"],"JwtConfiguration":{"Audience":[ref("Client")],"Issuer":sub("https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Pool}")}})
     r["ApiFunction"]=resource("AWS::Lambda::Function",{"FunctionName":sub("${AWS::StackName}-api"),"Runtime":"python3.12","Handler":"index.handler","Role":attr("ApiRole","Arn"),"Timeout":20,"MemorySize":256,"Code":{"ZipFile":packed_source()},"Environment":{"Variables":{"PROJECT_TABLE":ref("Projects"),"RUN_TABLE":ref("Runs"),"ARTIFACT_BUCKET":ref("Artifacts"),"CLIENT_ID":ref("Client"),"POOL_ID":ref("Pool"),"COGNITO_DOMAIN":sub("https://${DomainPrefix}.auth.${AWS::Region}.amazoncognito.com")}}},DependsOn="ApiLogs")
     r["Integration"]=resource("AWS::ApiGatewayV2::Integration",{"ApiId":ref("HttpApi"),"IntegrationType":"AWS_PROXY","IntegrationUri":attr("ApiFunction","Arn"),"PayloadFormatVersion":"2.0"})
-    for name,path,secured in (("Home","GET /",False),("Script","GET /app.js",False),("Config","GET /config",False),("Health","GET /health",False),("List","GET /api/projects",True),("Create","POST /api/projects",True),("Get","GET /api/projects/{id}",True),("Edit","PATCH /api/projects/{id}",True),("Runs","GET /api/projects/{id}/runs",True),("RunCreate","POST /api/projects/{id}/runs",True),("Notebook","GET /api/projects/{id}/runs/{run}/notebook",True),("RunCancel","POST /api/projects/{id}/runs/{run}/cancel",True),("ArtifactPut","PUT /api/projects/{id}/runs/{run}/artifact",True),("ArtifactGet","GET /api/projects/{id}/runs/{run}/artifact",True)):
+    for name,path,secured in (("Home","GET /",False),("Script","GET /app.js",False),("Config","GET /config",False),("Health","GET /health",False),("List","GET /api/projects",True),("Create","POST /api/projects",True),("Get","GET /api/projects/{id}",True),("Edit","PATCH /api/projects/{id}",True),("Dataset","POST /api/projects/{id}/dataset",True),("Runs","GET /api/projects/{id}/runs",True),("RunCreate","POST /api/projects/{id}/runs",True),("Notebook","GET /api/projects/{id}/runs/{run}/notebook",True),("RunCancel","POST /api/projects/{id}/runs/{run}/cancel",True),("ArtifactPut","PUT /api/projects/{id}/runs/{run}/artifact",True),("ArtifactGet","GET /api/projects/{id}/runs/{run}/artifact",True)):
         props={"ApiId":ref("HttpApi"),"RouteKey":path,"Target":sub("integrations/${Integration}"),"AuthorizationType":"JWT" if secured else "NONE"}
         if secured:props.update(AuthorizerId=ref("Authorizer"),AuthorizationScopes=["openid"])
         r["Route"+name]=resource("AWS::ApiGatewayV2::Route",props)

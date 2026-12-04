@@ -7,7 +7,7 @@ def build_notebook(config,revision,digest,source_dir):
     method=cfg.get("method","scratch"); spec=family(cfg)
     if spec["requires_dataset"] and not digest:
         raise ValueError("Import a compatible dataset before exporting a notebook")
-    files=["engine.py","corpus.py" if method=="scratch_lm" else "datasets.py"]
+    files=["engine.py","encoder_spec.py","corpus.py" if method=="scratch_lm" else "datasets.py"]
     if method=="scratch_lm": files+=["families.py","language_model.py"]
     elif method=="pretrained_bert": files+=["pretrained.py","resources/apache-2.0.txt"]
     sources={name:(source_dir/name).read_text(encoding="utf-8") for name in files}
@@ -108,6 +108,7 @@ with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:
         z.writestr("training-source/" + name, source)
     if METHOD == "scratch":
         z.writestr("engine.py", SOURCES["engine.py"])
+        z.writestr("encoder_spec.py", SOURCES["encoder_spec.py"])
     z.writestr("README.txt", "Tensoraft portable model. Review metrics.json and notebook-provenance.json. Install compatible PyTorch and requirements-ml.txt. Training source is embedded. Scratch classifier: engine.predict('.', text). BERT: AutoModelForSequenceClassification + AutoTokenizer, use metrics.json bert.sequence_length. GPT2: GPT2LMHeadModel + tokenizers.Tokenizer, see recipe.json and config.json. SafeTensors only; local_files_only=True for HF reload. No raw dataset included. User-run provenance is not proof of training.")
 print("Download result archive:", archive)
 """)

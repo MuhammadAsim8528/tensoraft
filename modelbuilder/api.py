@@ -408,6 +408,7 @@ def export(rid:str):
                 else:
                     for f in ("config.json","vocab.json","labels.json","metrics.json","manifest.json","model.safetensors"): z.write(out/f,f)
                     z.write(ROOT/"modelbuilder"/"engine.py","engine.py")
+                    z.write(ROOT/"modelbuilder"/"encoder_spec.py","encoder_spec.py")
                     z.writestr("README.txt","Install torch and safetensors. Import engine.predict; call predict('.', 'invoice refund'). Review the metrics and data provenance. No production-quality guarantee.")
             temp.replace(dest)
     return FileResponse(dest,filename="model-"+rid[:8]+".zip")

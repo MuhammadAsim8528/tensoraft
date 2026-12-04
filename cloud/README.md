@@ -5,7 +5,7 @@ Stack: tensoraft-staging, us-east-1. Updated on 2026-12-04; CloudFormation retur
 
 ## Scope
 
-The deployed cloud workspace supports project create/list/edit/archive/restore, revision checks, durable notebook run plans, immutable recipe binding, result ZIP import and short-lived result download URLs. The cloud recipe is a bounded synthetic classifier only. It reuses the local training engine. Training is executed manually in an authorized notebook environment; no managed GPU or remote worker is deployed. Imported artifacts have checksum and recipe-integrity checks, not independent verification of weights or accuracy.
+The deployed cloud workspace supports project create/list/edit/archive/restore, revision checks, durable notebook run plans, immutable recipe binding, result ZIP import and short-lived result download URLs. The cloud recipe is a configurable bounded transformer encoder, with synthetic examples or a user-validated CSV fingerprint. The raw CSV is processed for validation but not persisted by the application. The original CSV is supplied separately to the notebook runtime, which checks its fingerprint. It reuses the local training engine. Training is executed manually in an authorized notebook environment; no managed GPU or remote worker is deployed. Imported artifacts have checksum and recipe-integrity checks, not independent verification of weights or accuracy.
 
 ## Security and resilience
 
@@ -17,7 +17,7 @@ The deployed cloud workspace supports project create/list/edit/archive/restore, 
 
 ## Release evidence
 
-- 41 automated tests passed; 3 opt-in cases skipped. Cloud tests use isolated AWS service mocks, including actual local CPU notebook training, artifact binding and cross-subject denial.
+- 62 automated tests passed; 3 opt-in cases skipped. Cloud tests use isolated AWS service mocks, including actual local CPU notebook training, artifact binding and cross-subject denial.
 - Live HTTPS home, script, health and config: HTTP 200. Unauthenticated project and run routes: HTTP 401.
 - CloudFormation update complete, no stateful replacements. Both DynamoDB point-in-time recovery settings enabled; S3 versioning and public access blocks verified; log group and alarm created.
 - Google sign-in and authenticated end-to-end AWS requests remain unverified. AWS mocks are not a substitute for live tenant-isolation and artifact tests. Standalone cfn-lint/cfn-guard were not installed; service validation and change-set review passed.
@@ -35,3 +35,11 @@ The cloud portal does not accept AI provider credentials. The local workbench ha
 ## Reproducible deployment
 
 Run python -m cloud.deploy with an appropriately authorized AWS deployment role to create a review-only update change set, and add --apply for a reviewed update. New stacks also need --email. The deploy script no longer handles Google secrets. Existing stack parameters are preserved and destructive changes or replacement of non-permission resources are refused. The laptop inference-only AWS principal lacks deployment permissions; use the authorized AWS deployment connection instead. After manually adding Google federation, review app-client identity-provider drift before future stack updates.
+
+## Configurable encoder and dataset release (2026-12-04)
+
+Shared pure encoder validation serves both local and cloud. Cloud supports width, heads, layer count, epochs, encoder pooling, sequence length, batch size, learning rate and block controls. The generated notebook uses an immutable canonical recipe and optional validated dataset digest. Raw CSV is never embedded in notebooks or saved in the project database. Prior run fingerprints survive detach or revision changes.
+
+The versioned Lambda package SHA256 is 752c36e7b489031a1dd00cd8d0dbe44f74c07bf9f2f67fdce19e9b078f8e583f. CloudFormation UPDATE_COMPLETE, Lambda Active, deployed CodeSha256 matched. The dataset route requires JWT. Package storage uses the existing versioned private artifact bucket at releases/<sha256>.zip, outside the Lambda application's users/* data permission. This is a staging decision to avoid an extra bucket; no additional compute resources were started. For reproducibility, build with python -m cloud.build_package <output.zip>, upload through an authorized role, then pass --package-bucket, --package-key, --package-version to cloud.deploy. The deploy script verifies the package bytes against a fresh deterministic local build before creating a change set. Do not revert to inline deployment when its size exceeds 51,200 bytes.
+
+Regression evidence: 62 passed, 3 skipped, including real CPU notebook training, custom encoder, dataset digest binding, standalone export reload, and adversarial cases. AWS service behavior in those tests is mocked; authenticated live execution remains pending. No production readiness claim. Full cloud model families, PEFT/QLoRA, worker orchestration, direct provider execution, UI parity and cloud secrets are still open.

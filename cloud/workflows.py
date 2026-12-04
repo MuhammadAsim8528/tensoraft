@@ -20,7 +20,7 @@ from decimal import Decimal
 MAX_RESULT = 2_000_000
 MAX_EXPANDED = 8_000_000
 RESULT_FILES = {"config.json","vocab.json","labels.json","metrics.json","model.safetensors"}
-EXTRA_FILES = {"manifest.json","notebook-provenance.json","requirements-ml.txt","README.txt","engine.py","training-source/engine.py","training-source/datasets.py"}
+EXTRA_FILES = {"manifest.json","notebook-provenance.json","requirements-ml.txt","README.txt","engine.py","encoder_spec.py","training-source/engine.py","training-source/encoder_spec.py","training-source/datasets.py"}
 HEX = re.compile(r"^[0-9a-f]{64}$")
 
 def utc():
@@ -64,11 +64,13 @@ def conditional(exc):
     return exc.response.get("Error",{}).get("Code")=="ConditionalCheckFailedException"
 
 def project_view(row):
-    return {**{k:(int(row[k]) if k=="revision" else row[k]) for k in ("id","title","objective","revision","created")},"status":row.get("status","active"),"updated":row.get("updated",row["created"])}
+    return {**{k:(int(row[k]) if k=="revision" else row[k]) for k in ("id","title","objective","revision","created")},"status":row.get("status","active"),"updated":row.get("updated",row["created"]),"dataset":strict_json(row["dataset_receipt"]) if row.get("dataset_receipt") else None}
 
 def run_view(row):
     d={k:row[k] for k in ("id","project_id","project_revision","state","provider","created","recipe_sha256")}
     d["project_revision"]=int(d["project_revision"])
+    d["config"]=strict_json(row["recipe_config"])
+    d["dataset_digest"]=row.get("dataset_digest")
     for k in ("artifact_sha256","artifact_size","updated"):
         if k in row:d[k]=int(row[k]) if k=="artifact_size" else row[k]
     return d
@@ -113,8 +115,16 @@ def job_key(owner,pid,rid):
 def recipe_bytes():
     return zlib.decompress(base64.b64decode(NOTEBOOK_Z))
 
-def bind_recipe(pid,rid,rev):
+def bind_recipe(pid,rid,rev,config=None,dataset_digest=None):
     nb=strict_json(recipe_bytes())
+    cfg=canonical_encoder(config if config is not None else NOTEBOOK_CONFIG)
+    cell=next(c for c in nb["cells"] if c["cell_type"]=="code" and "".join(c["source"]).startswith("CONFIG = "))
+    text="".join(cell["source"])
+    _,sep,tail=text.partition("\nEXPECTED_DIGEST = ")
+    if not sep:raise RuntimeError("Notebook configuration anchor missing")
+    _,sep2,rest=tail.partition("\nREVISION = ")
+    if not sep2:raise RuntimeError("Notebook dataset anchor missing")
+    cell["source"]=("CONFIG = "+repr(cfg)+sep+repr(dataset_digest)+sep2+rest).splitlines(True)
     binding={"cloud_project_id":pid,"cloud_run_id":rid,"cloud_project_revision":rev}
     nb["metadata"]["tensoraft"].update(binding)
     cell=next(c for c in reversed(nb["cells"]) if c["cell_type"]=="code")
@@ -154,11 +164,12 @@ def verify_bundle(blob,run):
     for name,h in manifest["sha256"].items():
         if not isinstance(h,str) or not HEX.fullmatch(h) or hashlib.sha256(files[name]).hexdigest()!=h:raise ValueError("Checksum mismatch")
     p=strict_json(files["notebook-provenance.json"])
-    if not isinstance(p,dict) or p.get("schema_version")!=1 or p.get("trust")!="user_runner_reported" or p.get("dataset_digest") is not None or p.get("revision")!=1 or p.get("config")!=strict_json(run["recipe_config"]) or p.get("source_sha256")!=expected or p.get("cloud_run_id")!=run["id"] or p.get("cloud_project_id")!=run["project_id"] or p.get("cloud_project_revision")!=int(run["project_revision"]):
+    if not isinstance(p,dict) or p.get("schema_version")!=1 or p.get("trust")!="user_runner_reported" or p.get("dataset_digest")!=run.get("dataset_digest") or p.get("revision")!=1 or p.get("config")!=strict_json(run["recipe_config"]) or p.get("source_sha256")!=expected or p.get("cloud_run_id")!=run["id"] or p.get("cloud_project_id")!=run["project_id"] or p.get("cloud_project_revision")!=int(run["project_revision"]):
         raise ValueError("Result does not match pinned recipe")
     for name,h in expected.items():
         if hashlib.sha256(files["training-source/"+name]).hexdigest()!=h:raise ValueError("Source checksum mismatch")
     if "engine.py" in files and hashlib.sha256(files["engine.py"]).hexdigest()!=expected["engine.py"]:raise ValueError("Engine checksum mismatch")
+    if "encoder_spec.py" in files and hashlib.sha256(files["encoder_spec.py"]).hexdigest()!=expected.get("encoder_spec.py"):raise ValueError("Specification checksum mismatch")
     if strict_json(files["config.json"])!=strict_json(run["recipe_config"]):raise ValueError("Configuration mismatch")
     return hashlib.sha256(blob).hexdigest()
 
@@ -170,6 +181,34 @@ def cloud_workflows(event,owner,table,route):
         pid=parse_uuid(params.get("id"))
         row=project_row(table,owner,pid)
         if not row:return problem(404,"Project not found")
+        if route=="POST /api/projects/{id}/dataset":
+            raw=event.get("body") or ""
+            if not isinstance(raw,str) or event.get("isBase64Encoded") or len(raw.encode("utf-8"))>1_200_000:
+                return problem(413,"Dataset request too large")
+            data=strict_json(raw)
+            if not isinstance(data,dict) or set(data)-{"expected_revision","csv_text","consent"} or data.get("consent") is not True:
+                raise ValueError("Explicit validation consent required")
+            old=revision(data["expected_revision"])
+            if row.get("status","active")!="active":return problem(409,"Restore project before editing its data")
+            if int(row["revision"])!=old:return problem(409,"Project changed; reload before editing")
+            source=data.get("csv_text")
+            if source is None:
+                receipt=""
+            else:
+                if not isinstance(source,str):raise ValueError("CSV text required")
+                try:parsed,_,digest=prepare(source)
+                except csv.Error as e:raise ValueError("Malformed CSV") from e
+                receipt=json.dumps({"digest":digest,"counts":parsed["counts"],"label_count":len(parsed["labels"]),"duplicates_removed":parsed["duplicates_removed"]},separators=(",",":"))
+            try:
+                result=table.update_item(Key={"owner":owner,"id":pid},
+                    ConditionExpression="attribute_exists(#id) AND revision=:old AND (attribute_not_exists(#state) OR #state=:active)",
+                    UpdateExpression="SET dataset_receipt=:dataset, revision=:next, updated=:u",
+                    ExpressionAttributeNames={"#id":"id","#state":"status"},
+                    ExpressionAttributeValues={":old":old,":next":old+1,":dataset":receipt,":active":"active",":u":utc()},ReturnValues="ALL_NEW")
+            except ClientError as e:
+                if conditional(e):return problem(409,"Project changed; reload before editing")
+                raise
+            return reply(200,project_view(result["Attributes"]))
         if route=="PATCH /api/projects/{id}":
             data=json_body(event,{"expected_revision","title","objective","status"})
             old=revision(data["expected_revision"])
@@ -194,24 +233,30 @@ def cloud_workflows(event,owner,table,route):
             result=jobs.query(KeyConditionExpression=Key("scope").eq(scope),Limit=25,ConsistentRead=True,**page_key(event,{"scope":scope}))
             return reply(200,page_response(result,"runs",run_view))
         if route=="POST /api/projects/{id}/runs":
-            data=json_body(event,{"id","expected_revision","provider","consent"})
+            data=json_body(event,{"id","expected_revision","provider","consent","config","data_source"})
             rid=parse_uuid(data["id"]);rev=revision(data["expected_revision"])
             provider=data.get("provider")
             if provider not in ("colab","kaggle","molab","local") or data.get("consent") is not True:raise ValueError("Explicit approval and supported provider required")
+            config=canonical_encoder(data.get("config",NOTEBOOK_CONFIG))
+            data_source=data.get("data_source","synthetic")
+            if data_source not in ("synthetic","attached"):raise ValueError("Invalid dataset choice")
             previous=jobs.get_item(Key=job_key(owner,pid,rid),ConsistentRead=True).get("Item")
             if previous:
-                if int(previous["project_revision"])!=rev or previous["provider"]!=provider:return problem(409,"Run ID conflict")
+                if int(previous["project_revision"])!=rev or previous["provider"]!=provider or strict_json(previous["recipe_config"])!=config or bool(previous.get("dataset_digest"))!=(data_source=="attached"):return problem(409,"Run ID conflict")
                 return reply(201,run_view(previous))
             if row.get("status","active")!="active" or int(row["revision"])!=rev:return problem(409,"Review the active project revision")
-            recipe=bind_recipe(pid,rid,rev)
+            receipt=strict_json(row["dataset_receipt"]) if row.get("dataset_receipt") else None
+            if data_source=="attached" and not receipt:return problem(409,"Validate a dataset first")
+            dataset_digest=receipt["digest"] if data_source=="attached" else None
+            recipe=bind_recipe(pid,rid,rev,config,dataset_digest)
             digest=hashlib.sha256(recipe.encode("utf-8")).hexdigest()
-            item={**job_key(owner,pid,rid),"project_id":pid,"project_revision":rev,"provider":provider,"state":"planned","created":utc(),"recipe_sha256":digest,"recipe":recipe,"recipe_config":json.dumps(NOTEBOOK_CONFIG,separators=(",",":"))}
+            item={**job_key(owner,pid,rid),"project_id":pid,"project_revision":rev,"provider":provider,"state":"planned","created":utc(),"recipe_sha256":digest,"recipe":recipe,"recipe_config":json.dumps(config,separators=(",",":")),"dataset_digest":dataset_digest}
             try:create_run_transaction(owner,pid,rev,item)
             except ClientError as e:
                 if not tx_conflict(e):raise
                 previous=jobs.get_item(Key=job_key(owner,pid,rid),ConsistentRead=True).get("Item")
                 if not previous:return problem(409,"Project revision changed, run quota reached, or concurrent write; reload")
-                if int(previous["project_revision"])!=rev or previous["provider"]!=provider:return problem(409,"Run ID conflict")
+                if int(previous["project_revision"])!=rev or previous["provider"]!=provider or strict_json(previous["recipe_config"])!=config or bool(previous.get("dataset_digest"))!=(data_source=="attached"):return problem(409,"Run ID conflict")
                 item=previous
             return reply(201,run_view(item))
         rid=parse_uuid(params.get("run"));key=job_key(owner,pid,rid)
@@ -273,7 +318,7 @@ def cloud_workflows(event,owner,table,route):
     return problem(404,"Route not found")
 
 WORKFLOW_ROUTES={
-    "PATCH /api/projects/{id}",
+    "PATCH /api/projects/{id}","POST /api/projects/{id}/dataset",
     "GET /api/projects/{id}/runs","POST /api/projects/{id}/runs",
     "GET /api/projects/{id}/runs/{run}/notebook","POST /api/projects/{id}/runs/{run}/cancel",
     "PUT /api/projects/{id}/runs/{run}/artifact","GET /api/projects/{id}/runs/{run}/artifact",

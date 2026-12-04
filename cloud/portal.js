@@ -60,15 +60,36 @@ async function project(root,id,generation){
  heading(root,p.title,"Revision "+p.revision+" · "+p.status+" · Portable training workflow");
  const general=block(root,"Project brief"),name=field(general,"Project name","input",p.title,100),objective=field(general,"Objective","textarea",p.objective,2000),actions=el("div",undefined,"row");
  actions.append(button("Save changes",async()=>{await request(path,"PATCH",{expected_revision:p.revision,title:name.value.trim(),objective:objective.value});go("project",id);status("Project updated.")},"primary"),button(p.status==="active"?"Archive project":"Restore project",async()=>{if(!confirm(p.status==="active"?"Archive this project? Existing runs are retained.":"Restore this project?"))return;await request(path,"PATCH",{expected_revision:p.revision,status:p.status==="active"?"archived":"active"});go("project",id)}));general.append(actions);
- const planner=block(root,"Prepare training");planner.append(el("p","Fixed research recipe: small encoder, 16 hidden units, 2 heads, 1 layer, 1 epoch, built-in synthetic classification data. No private dataset or API key is included.","notice"));
+ const dataPanel=block(root,"Dataset");
+ if(p.dataset){
+  dataPanel.append(el("p",p.dataset.label_count+" classes · "+p.dataset.counts.join(" / ")+" train / validation / test samples · "+p.dataset.duplicates_removed+" duplicates removed","muted"),el("p","Fingerprint: "+p.dataset.digest,"mono"));
+ }else dataPanel.append(el("p","No validated dataset attached. You can use built-in synthetic examples instead.","muted"));
  if(p.status==="active"){
+  const input=el("input");input.type="file";input.accept=".csv,text/csv";input.setAttribute("aria-label","Classification dataset CSV");
+  const consent=el("label",undefined,"choice"),allowed=el("input");allowed.type="checkbox";consent.append(allowed,el("span","I approve sending this CSV to the cloud for validation. Only the fingerprint and split counts are retained."));
+  dataPanel.append(el("p","CSV header: text,label. At least 10 distinct examples per class and 2–8 classes. Maximum 1 MB. Keep your original file for notebook execution.","notice"),input,consent,button("Validate and attach CSV",async()=>{const file=input.files[0];if(!file||!file.size||file.size>1000000||!allowed.checked)throw Error("Choose an eligible CSV and approve validation.");const content=await file.text();await request(path+"/dataset","POST",{expected_revision:p.revision,csv_text:content,consent:true});go("project",id);status("Dataset validated and fingerprint attached.")},"primary"));
+  if(p.dataset)dataPanel.append(button("Detach dataset",async()=>{if(confirm("Detach the current dataset? Existing run fingerprints are retained.")){await request(path+"/dataset","POST",{expected_revision:p.revision,csv_text:null,consent:true});go("project",id)}}));
+ }
+ const planner=block(root,"Prepare training");planner.append(el("p","Custom transformer encoder with bounded architecture settings. Select synthetic examples or your validated dataset. Raw data and API keys are not included in notebooks.","notice"));
+ if(p.status==="active"){
+  const controls=el("div",undefined,"grid");planner.append(controls);
+  const choices=values=>Object.fromEntries(values.map(x=>[String(x),String(x)]));
+  const width=options(controls,"Hidden width",choices([16,32,64]),"16"),heads=options(controls,"Attention heads",choices([2,4,8]),"2"),layers=options(controls,"Transformer layers",choices([1,2]),"1"),epochs=options(controls,"Training epochs",choices(Array.from({length:12},(_,i)=>i+1)),"1");
+  const pooling=options(controls,"Pooling",{mean:"Mean",max:"Max",first:"First token"},"mean"),sequence=options(controls,"Sequence length",choices([24,48,64]),"24"),batch=options(controls,"Batch size",choices([8,16,32]),"32"),rate=options(controls,"Learning rate",choices([0.001,0.003]),"0.003");
+  const advanced=el("div",undefined,"grid");planner.append(advanced);
+  const activation=options(advanced,"Block activation",{relu:"ReLU",gelu:"GELU"},"relu"),ffn=options(advanced,"Feed-forward multiplier",choices([2,4]),"2"),dropout=options(advanced,"Dropout",choices([0,0.1,0.2]),"0");
+  advanced.hidden=pref("mode","beginner")==="beginner";
+  const config=()=>({method:"scratch",width:Number(width.value),heads:Number(heads.value),layers:Number(layers.value),epochs:Number(epochs.value),encoder:{pooling:pooling.value,sequence_length:Number(sequence.value),batch_size:Number(batch.value),learning_rate:Number(rate.value),blocks:Array.from({length:Number(layers.value)},()=>({activation:activation.value,ffn_multiplier:Number(ffn.value),dropout:Number(dropout.value)}))}});
+  const dataSource=options(planner,"Training data",p.dataset?{attached:"Attached CSV",synthetic:"Synthetic examples"}:{synthetic:"Synthetic examples"},p.dataset?"attached":"synthetic");
   const provider=options(planner,"Execution environment",providers,"colab"),approval=el("label",undefined,"choice"),check=el("input");check.type="checkbox";approval.append(check,el("span","I approve preparing this notebook for manual execution. No remote resources will be started."));planner.append(approval);
-  planner.append(button("Create notebook run",async()=>{if(!check.checked)throw Error("Approve the notebook plan first.");const k=id+":"+p.revision+":"+provider.value;if(!runRequest||runRequest.k!==k)runRequest={k,id:crypto.randomUUID()};await request(path+"/runs","POST",{id:runRequest.id,expected_revision:p.revision,provider:provider.value,consent:true});runRequest=null;go("project",id);status("Notebook run prepared. Download it below.")},"primary"));
+  planner.append(button("Create notebook run",async()=>{if(!check.checked)throw Error("Approve the notebook plan first.");const spec=config();const k=id+":"+p.revision+":"+provider.value+":"+dataSource.value+":"+JSON.stringify(spec);if(!runRequest||runRequest.k!==k)runRequest={k,id:crypto.randomUUID()};await request(path+"/runs","POST",{id:runRequest.id,expected_revision:p.revision,provider:provider.value,consent:true,config:spec,data_source:dataSource.value});runRequest=null;go("project",id);status("Notebook run prepared. Download it below.")},"primary"));
  }else planner.append(el("p","Restore the project to create a run.","muted"));
  const runs=block(root,"Experiments and artifacts"),rows=await collect(path+"/runs","runs");if(generation!==renderGeneration)return;
  if(!rows.length)runs.append(el("p","No notebook runs yet.","muted"));
  for(const r of rows.sort((a,b)=>b.created.localeCompare(a.created))){
   const item=el("article",undefined,"run"),rp=path+"/runs/"+r.id;item.append(el("strong",providers[r.provider]||r.provider),el("p",r.state.replaceAll("_"," ")+" · Project revision "+r.project_revision,"muted"));
+  if(r.dataset_digest)item.append(el("p","Upload the original validated CSV as dataset.csv inside the notebook runtime. The notebook checks its fingerprint.","notice"));
+  if(r.config)item.append(el("p",r.config.width+" hidden units / "+r.config.heads+" heads / "+r.config.layers+" layers / "+r.config.epochs+" epochs","muted"));
   if(pref("mode","beginner")==="power")item.append(el("p","Recipe SHA-256: "+r.recipe_sha256,"mono"));
   const tools=el("div",undefined,"row");item.append(tools);
   if(r.state!=="cancelled"){
