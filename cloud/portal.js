@@ -97,8 +97,28 @@ async function project(root,id,generation){
    if(providerLinks[r.provider])tools.append(link("Open "+providers[r.provider],providerLinks[r.provider]));
    if(r.provider==="molab")item.append(el("p","Convert the .ipynb to a marimo notebook using the supported marimo conversion workflow before opening in MoLab.","muted"));
   }
+  const workerAction=async(action,extra={})=>{await request(rp+"/worker","POST",{action,...extra});go("project",id)};
+  if(r.provider==="local"&&r.state==="planned"&&p.status==="active")tools.append(button("Queue local worker",async()=>{if(confirm("Approve CPU training on your own computer? No AWS compute will start."))await workerAction("queue",{consent:true})},"primary"));
+  if(r.state==="worker_queued"){
+   const cmd="python -m modelbuilder.managed_worker --project "+id+" --run "+r.id+" --output worker-result-"+r.id.slice(0,8)+"-attempt-"+((r.worker_attempt||0)+1)+(r.dataset_digest?' --dataset "path-to-validated.csv"':"");
+   item.append(el("p","From the matching Tensoraft repository on your own computer, run this command. A browser opens for Google sign-in. No API keys are copied. The worker runs one bounded CPU job and uploads its result.","notice"),el("p",cmd,"mono"));
+   tools.append(button("Copy worker command",()=>navigator.clipboard.writeText(cmd)),button("Cancel queued job",()=>workerAction("cancel"),"danger"));
+  }
+  if(["worker_running","worker_cancel_requested"].includes(r.state)){
+   item.append(el("p","Worker attempt "+r.worker_attempt+" · lease expires "+new Date(r.worker_lease_until*1000).toLocaleTimeString(),"muted"));
+   if(r.worker_progress)item.append(el("p","Worker-reported epoch "+r.worker_progress.epoch+" / "+r.config.epochs+" · Loss "+(r.worker_progress.loss_milli/1000).toFixed(3)+" · Validation accuracy "+(r.worker_progress.accuracy_bps/100).toFixed(2)+"%","muted"));
+   if(r.state==="worker_running")tools.append(button("Request cancellation",()=>workerAction("cancel"),"danger"));
+   else item.append(el("p","Waiting for worker confirmation; cancellation is not yet confirmed.","notice"));
+   tools.append(button("Refresh worker status",()=>go("project",id)));
+   if(Date.now()/1000>=r.worker_lease_until)tools.append(button("Reconcile expired lease",()=>workerAction("expire")));
+  }
+  if(["worker_reconcile","worker_failed"].includes(r.state)){
+   item.append(el("p","Confirm the previous process has stopped before retrying. No automatic resubmission.","notice"));
+   if(r.worker_attempt<3)tools.append(button("Confirm stopped and requeue",async()=>{if(confirm("I confirm the previous process has stopped."))await workerAction("retry",{confirmed_stopped:true})}));
+  }
+  if(r.state==="worker_result_ready")item.append(el("p","Worker completed. Result upload pending. If interrupted, import the exact result.zip from the worker output folder.","notice"));
   if(r.state==="planned")tools.append(button("Cancel plan",async()=>{if(confirm("Cancel this local plan? This does not cancel a provider job.")){await request(rp+"/cancel","POST");go("project",id)}},"danger"));
-  if(["planned","uploading"].includes(r.state)&&p.status==="active"){
+  if(["planned","worker_result_ready","uploading"].includes(r.state)&&p.status==="active"){
    const input=el("input");input.type="file";input.accept=".zip,application/zip";input.setAttribute("aria-label","Result ZIP for "+r.id);item.append(input,button("Import result ZIP",async()=>{const file=input.files[0];if(!file||!file.size||file.size>2000000)throw Error("Choose a ZIP result up to 2 MB.");const blob=new Blob([file],{type:"application/zip"});await request(rp+"/artifact","PUT",blob,"zip");go("project",id);status("Artifact integrity checked and stored; evaluation remains unverified.")}));
    if(r.state==="uploading")item.append(el("p","An upload was interrupted. Retry with the exact same ZIP.","notice"));
   }

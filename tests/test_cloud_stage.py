@@ -35,7 +35,11 @@ class Table:
     def update_item(self,Key,ConditionExpression,UpdateExpression,ExpressionAttributeNames,ExpressionAttributeValues,**kwargs):
         row=self.rows.get(self.key(Key));v=ExpressionAttributeValues
         if not row:raise error("ConditionalCheckFailedException")
-        if ":dataset" in v:
+        if ":prior_state" in v:
+            if row["state"]!=v[":prior_state"] or (row.get("worker_version")!=v[":prior_version"] if ":prior_version" in v else "worker_version" in row):raise error("ConditionalCheckFailedException")
+            for n in ExpressionAttributeNames:
+                if n.startswith("#p"):row[ExpressionAttributeNames[n]]=v[":"+n[1:]]
+        elif ":dataset" in v:
             if row["revision"]!=v[":old"] or row.get("status","active")!="active":raise error("ConditionalCheckFailedException")
             row.update(dataset_receipt=v[":dataset"],revision=v[":next"],updated=v[":u"])
         elif ":old" in v:
@@ -48,7 +52,7 @@ class Table:
             if row["state"]!="uploading" or row["artifact_sha256"]!=v[":sha"]:raise error("ConditionalCheckFailedException")
             row.update(state=v[":received"],artifact_size=v[":size"],updated=v[":u"])
         elif ":uploading" in v:
-            if row["state"]!="planned":raise error("ConditionalCheckFailedException")
+            if row["state"]!=v[":planned"]:raise error("ConditionalCheckFailedException")
             row.update(state="uploading",artifact_sha256=v[":sha"],updated=v[":u"])
         else:raise AssertionError(UpdateExpression)
         return {"Attributes":copy.deepcopy(row)}

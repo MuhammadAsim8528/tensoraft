@@ -71,6 +71,9 @@ def run_view(row):
     d["project_revision"]=int(d["project_revision"])
     d["config"]=strict_json(row["recipe_config"])
     d["dataset_digest"]=row.get("dataset_digest")
+    for k in ("worker_epoch","worker_attempt","worker_lease_until","worker_deadline","worker_failure","worker_result_sha256"):
+        if k in row:d[k]=int(row[k]) if isinstance(row[k],Decimal) else row[k]
+    if row.get("worker_progress"):d["worker_progress"]={k:int(v) for k,v in row["worker_progress"].items()}
     for k in ("artifact_sha256","artifact_size","updated"):
         if k in row:d[k]=int(row[k]) if k=="artifact_size" else row[k]
     return d
@@ -262,6 +265,7 @@ def cloud_workflows(event,owner,table,route):
         rid=parse_uuid(params.get("run"));key=job_key(owner,pid,rid)
         run=jobs.get_item(Key=key,ConsistentRead=True).get("Item")
         if not run:return problem(404,"Run not found")
+        if route=="POST /api/projects/{id}/runs/{run}/worker":return worker_request(event,row,jobs,key,run)
         if route=="GET /api/projects/{id}/runs/{run}/notebook":
             if run["state"]=="cancelled":return problem(409,"Run cancelled")
             return {"statusCode":200,"headers":{"content-type":"application/x-ipynb+json","content-disposition":"attachment; filename=tensoraft-training.ipynb","cache-control":"no-store","x-content-type-options":"nosniff"},"body":saved_recipe(run).decode("utf-8")}
@@ -275,7 +279,7 @@ def cloud_workflows(event,owner,table,route):
         s3=boto3.client("s3");bucket=os.environ["ARTIFACT_BUCKET"]
         if route=="PUT /api/projects/{id}/runs/{run}/artifact":
             if row.get("status","active")!="active":return problem(409,"Restore project before importing")
-            if run["state"] not in ("planned","uploading","artifact_received_unverified"):return problem(409,"Run cannot accept results")
+            if run["state"] not in ("planned","worker_result_ready","uploading","artifact_received_unverified"):return problem(409,"Run cannot accept results")
             if (event.get("headers") or {}).get("content-type","").split(";")[0].lower()!="application/zip":return problem(415,"Upload a ZIP result")
             raw=event.get("body") or ""
             if not event.get("isBase64Encoded") or not isinstance(raw,str) or len(raw)>4*((MAX_RESULT+2)//3):return problem(413,"ZIP exceeds 2 MB or is not binary")
@@ -284,9 +288,10 @@ def cloud_workflows(event,owner,table,route):
             if run["state"]=="artifact_received_unverified":
                 if run.get("artifact_sha256")!=digest:return problem(409,"A different result already exists")
                 return reply(200,run_view(run))
-            if run["state"]=="planned":
+            if run["state"]=="worker_result_ready" and digest!=run.get("worker_result_sha256"):return problem(409,"Artifact differs from worker result")
+            if run["state"] in ("planned","worker_result_ready"):
                 try:
-                    jobs.update_item(Key=key,ConditionExpression="#s=:planned",UpdateExpression="SET #s=:uploading, artifact_sha256=:sha, updated=:u",ExpressionAttributeNames={"#s":"state"},ExpressionAttributeValues={":planned":"planned",":uploading":"uploading",":sha":digest,":u":utc()})
+                    jobs.update_item(Key=key,ConditionExpression="#s=:planned",UpdateExpression="SET #s=:uploading, artifact_sha256=:sha, updated=:u",ExpressionAttributeNames={"#s":"state"},ExpressionAttributeValues={":planned":run["state"],":uploading":"uploading",":sha":digest,":u":utc()})
                 except ClientError as e:
                     if not conditional(e):raise
                     previous=jobs.get_item(Key=key,ConsistentRead=True).get("Item")
@@ -321,5 +326,6 @@ WORKFLOW_ROUTES={
     "PATCH /api/projects/{id}","POST /api/projects/{id}/dataset",
     "GET /api/projects/{id}/runs","POST /api/projects/{id}/runs",
     "GET /api/projects/{id}/runs/{run}/notebook","POST /api/projects/{id}/runs/{run}/cancel",
+    "POST /api/projects/{id}/runs/{run}/worker",
     "PUT /api/projects/{id}/runs/{run}/artifact","GET /api/projects/{id}/runs/{run}/artifact",
 }
