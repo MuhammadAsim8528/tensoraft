@@ -1,4 +1,6 @@
 # Model Builder — local alpha
+
+> **Project status:** Development paused. This repository is an experimental local alpha, retained as a learning and research project. It is not a production service; no release dates or ongoing support are promised.
 Independent project, provisional name. Run from this directory:
 ```
 python -m pytest -q
