@@ -1,4 +1,15 @@
 # Model Builder — local alpha
+
+## Project status
+
+**Discontinued — final experimental snapshot.** Active development is ending. This repository is retained as a historical learning project, not a production service. No new feature or support roadmap is promised.
+
+The current code is a local CPU-based alpha. Existing installation and test instructions remain below for reproducibility. Remote training, production authentication, hosted deployment and the other pending capabilities described below are not finished; do not expose the unauthenticated service to the internet. No final release or fresh test pass is claimed by this status update.
+
+Existing code, commits, license, credits and documentation are preserved. Anyone wishing to use or extend the code should review its license and current limitations.
+
+---
+
 Independent project, provisional name. Run from this directory:
 ```
 python -m pytest -q
